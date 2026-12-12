@@ -8,8 +8,15 @@ import {
   ToastNotice,
 } from './game/engine.ts';
 import { soundEngine } from './game/audio.ts';
-import { signInWithGoogle, signOutUser, subscribeAuth } from './game/firebase.ts';
-import { CraftItemRecipe, StructureKind } from './shared/types.ts';
+import {
+  completeRedirectSignIn,
+  getFirebaseAuthDomainInfo,
+  signInWithGoogle,
+  signInWithGoogleRedirect,
+  signOutUser,
+  subscribeAuth,
+} from './game/firebase.ts';
+import { AvatarStyle, CraftItemRecipe, StoryDialogueCard, StructureKind } from './shared/types.ts';
 import { TitleScreen } from './components/TitleScreen.tsx';
 import { GameHud } from './components/GameHud.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -18,6 +25,7 @@ import {
   GameOverModal,
   MapModal,
   PauseModal,
+  StoryDialogueModal,
   VictoryModal,
 } from './components/Overlays.tsx';
 
@@ -74,6 +82,7 @@ export default function App() {
 
   const [screen, setScreen] = useState<ScreenState>('TITLE_MENU');
   const [drawer, setDrawer] = useState<ActiveDrawer>('none');
+  const [storyCard, setStoryCard] = useState<StoryDialogueCard | null>(null);
   const [hud, setHud] = useState<HudSnapshot | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [muted, setMuted] = useState(false);
@@ -85,7 +94,10 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
+  const [authDomainInfo] = useState(() => getFirebaseAuthDomainInfo());
+
   useEffect(() => {
+    void completeRedirectSignIn();
     const unsub = subscribeAuth((user) => {
       setCloudUser(user);
       setAuthReady(true);
@@ -105,10 +117,12 @@ export default function App() {
   // Track screen and drawer in refs so engine & popstate listeners always see latest state
   const screenRef = useRef(screen);
   const drawerRef = useRef(drawer);
+  const storyCardRef = useRef(storyCard);
   const modeRef = useRef<'solo' | 'multiplayer'>('solo');
   const backGuardPushedRef = useRef(false);
   screenRef.current = screen;
   drawerRef.current = drawer;
+  storyCardRef.current = storyCard;
   if (hud) modeRef.current = hud.mode;
 
   const pushToast = useCallback((toast: ToastNotice) => {
@@ -157,6 +171,15 @@ export default function App() {
         backGuardPushedRef.current = true;
       } catch {
         // ignore
+      }
+
+      // 0. Close Story Dialogue card first
+      if (storyCardRef.current) {
+        setStoryCard(null);
+        if (modeRef.current === 'solo' && screenRef.current === 'PLAYING') {
+          engineRef.current?.setPaused(false);
+        }
+        return;
       }
 
       // 1. Close Craft / Map drawer first
@@ -212,8 +235,16 @@ export default function App() {
         }
       },
       onToast: pushToast,
+      onStoryCard: (card) => {
+        setDrawer('none');
+        setStoryCard(card);
+        if (modeRef.current === 'solo') {
+          engineRef.current?.setPaused(true);
+        }
+      },
       onVictory: () => {
         setDrawer('none');
+        setStoryCard(null);
         setScreen('VICTORY');
         if (modeRef.current === 'solo') {
           engineRef.current?.setPaused(true);
@@ -221,10 +252,16 @@ export default function App() {
       },
       onGameOver: () => {
         setDrawer('none');
+        setStoryCard(null);
         setScreen('GAME_OVER');
       },
       onTogglePause: () => {
         if (screenRef.current === 'TITLE_MENU') return;
+        if (storyCardRef.current) {
+          setStoryCard(null);
+          if (modeRef.current === 'solo') engineRef.current?.setPaused(false);
+          return;
+        }
         if (drawerRef.current !== 'none') {
           setDrawer('none');
           if (modeRef.current === 'solo') engineRef.current?.setPaused(false);
@@ -288,7 +325,7 @@ export default function App() {
   }, []);
 
   const handleStartSolo = useCallback(
-    async (name: string, color: string, continueSaved: boolean) => {
+    async (name: string, color: string, continueSaved: boolean, avatarStyle: AvatarStyle) => {
       soundEngine.unlock();
       if (detectTouchDevice()) {
         void enterFullscreenSafe();
@@ -297,8 +334,9 @@ export default function App() {
         clearSoloSave();
       }
       setDrawer('none');
+      setStoryCard(null);
       setScreen('PLAYING');
-      await engineRef.current?.startSolo(name, color, continueSaved);
+      await engineRef.current?.startSolo(name, color, continueSaved, avatarStyle);
       engineRef.current?.handleResize();
       setSavedExists(hasSoloSave());
     },
@@ -314,15 +352,35 @@ export default function App() {
       return user;
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setAuthError('Sign-in popup closed. Tap Sign in with Google to join Cloud PvP.');
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Domain "${authDomainInfo.hostname}" is not authorized in Firebase yet. Add it under Authentication > Settings > Authorized domains.`
+        );
+      } else if (code === 'auth/popup-closed-by-user') {
+        setAuthError(
+          'Sign-in popup closed. If it showed "The requested action is invalid", add this domain to Firebase Authorized Domains or try Redirect Sign-In.'
+        );
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup blocked by browser. Please allow popups and tap again.');
+        setAuthError('Popup blocked by browser. Allow popups or tap Redirect Sign-In below.');
       } else {
-        setAuthError('Could not complete Google Sign-In. Please try again.');
+        setAuthError(
+          `Google Sign-In failed (${code || 'invalid action'}). Add "${authDomainInfo.hostname}" to Firebase Authorized Domains or try Redirect Sign-In.`
+        );
       }
       return null;
     } finally {
+      setSigningIn(false);
+    }
+  }, [authDomainInfo.hostname]);
+
+  const handleCloudSignInRedirect = useCallback(async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleRedirect();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      setAuthError(`Redirect sign-in failed (${code || 'error'}).`);
       setSigningIn(false);
     }
   }, []);
@@ -338,18 +396,21 @@ export default function App() {
   }, []);
 
   const handleStartMultiplayer = useCallback(
-    async (name: string, color: string, roomCode?: string) => {
+    async (name: string, color: string, roomCode?: string, avatarStyle?: AvatarStyle) => {
       soundEngine.unlock();
-      if (detectTouchDevice()) {
-        void enterFullscreenSafe();
-      }
       setAuthError(null);
       if (!cloudUser) {
+        // IMPORTANT: Do NOT call enterFullscreenSafe() before signInWithPopup on Android,
+        // otherwise mobile browsers break the popup opener & show "The requested action is invalid".
         const signedIn = await handleCloudSignIn();
         if (!signedIn) return;
       }
+      if (detectTouchDevice()) {
+        void enterFullscreenSafe();
+      }
       setDrawer('none');
-      engineRef.current?.startMultiplayer(name, color, roomCode);
+      setStoryCard(null);
+      engineRef.current?.startMultiplayer(name, color, roomCode, avatarStyle);
     },
     [cloudUser, handleCloudSignIn]
   );
@@ -381,15 +442,37 @@ export default function App() {
   const handleRestartSolo = useCallback(async () => {
     const name = hud?.playerName || 'Castaway';
     const color = hud?.playerColor || '#f59e0b';
+    const style = hud?.avatarStyle || 'heroine';
     clearSoloSave();
     setDrawer('none');
+    setStoryCard(null);
     setScreen('PLAYING');
-    await engineRef.current?.startSolo(name, color, false);
-  }, [hud?.playerName, hud?.playerColor]);
+    await engineRef.current?.startSolo(name, color, false, style);
+  }, [hud?.playerName, hud?.playerColor, hud?.avatarStyle]);
+
+  const handleSailToIsland = useCallback(async (islandIndex: number) => {
+    setDrawer('none');
+    setStoryCard(null);
+    setScreen('PLAYING');
+    engineRef.current?.setPaused(false);
+    await engineRef.current?.sailToIsland(islandIndex);
+  }, []);
+
+  const handleGiftCompanion = useCallback(() => {
+    engineRef.current?.giftCompanion();
+  }, []);
+
+  const handleDismissStory = useCallback(() => {
+    setStoryCard(null);
+    if (screenRef.current === 'PLAYING' && modeRef.current === 'solo') {
+      engineRef.current?.setPaused(false);
+    }
+  }, []);
 
   const handleExitTitle = useCallback(() => {
     engineRef.current?.leaveSession();
     setDrawer('none');
+    setStoryCard(null);
     setScreen('TITLE_MENU');
     setSavedExists(hasSoloSave());
     try {
@@ -484,7 +567,7 @@ export default function App() {
   }, []);
 
   const hasModalOpen =
-    screen !== 'PLAYING' || drawer !== 'none';
+    screen !== 'PLAYING' || drawer !== 'none' || Boolean(storyCard);
 
   return (
     <ErrorBoundary>
@@ -508,14 +591,18 @@ export default function App() {
             cloudUserName={cloudUser?.displayName ?? null}
             isSignedIn={Boolean(cloudUser)}
             signingIn={signingIn}
+            currentHostname={authDomainInfo.hostname}
+            isLikelyAuthorizedDomain={authDomainInfo.isLikelyAuthorized}
+            authSettingsUrl={authDomainInfo.authSettingsUrl}
             muted={muted}
             isFullscreen={isFullscreen}
             onToggleMute={handleToggleMute}
             onToggleFullscreen={handleToggleFullscreen}
             onCloudSignIn={() => void handleCloudSignIn()}
+            onCloudSignInRedirect={() => void handleCloudSignInRedirect()}
             onCloudSignOut={() => void handleCloudSignOut()}
             onStartSolo={handleStartSolo}
-            onStartMultiplayer={(n, c, r) => void handleStartMultiplayer(n, c, r)}
+            onStartMultiplayer={(n, c, r, s) => void handleStartMultiplayer(n, c, r, s)}
           />
         )}
 
@@ -545,6 +632,7 @@ export default function App() {
           onRoastFood={handleRoastFood}
           onSleepUntilDawn={handleSleepUntilDawn}
           onQuickPing={handleQuickPing}
+          onGiftCompanion={handleGiftCompanion}
           onStartMatch={handleStartMatch}
           onCycleSpectate={handleCycleSpectate}
           onTouchMove={handleTouchMove}
@@ -562,12 +650,22 @@ export default function App() {
         />
       )}
 
-      {/* Full Island Map Modal */}
+      {/* Full Island Map & 4-Island Voyage Modal */}
       {screen === 'PLAYING' && drawer === 'map' && hud && (
         <MapModal
           engine={engineRef.current}
           hud={hud}
+          onSailToIsland={(idx) => void handleSailToIsland(idx)}
           onClose={() => handleOpenDrawer('none')}
+        />
+      )}
+
+      {/* Story Chapter / Companion / Queen Zara Dialogue Modal */}
+      {storyCard && (
+        <StoryDialogueModal
+          card={storyCard}
+          onDismiss={handleDismissStory}
+          onSailToIsland={(idx) => void handleSailToIsland(idx)}
         />
       )}
 
@@ -585,6 +683,7 @@ export default function App() {
       {screen === 'VICTORY' && hud && (
         <VictoryModal
           hud={hud}
+          onSailToIsland={(idx) => void handleSailToIsland(idx)}
           onContinueEndless={handleContinueEndless}
           onPlayAgain={handleRestartSolo}
           onRematch={handleRematch}

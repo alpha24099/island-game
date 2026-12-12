@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import {
   Compass,
+  Crown,
   Maximize2,
   Minimize2,
   Play,
   RotateCcw,
+  Sparkles,
   Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { SURVIVOR_COLORS } from '../shared/types.ts';
+import { AVATAR_STYLES, AvatarStyle, SURVIVOR_COLORS } from '../shared/types.ts';
 
 interface TitleScreenProps {
   hasSavedSolo: boolean;
@@ -20,14 +22,18 @@ interface TitleScreenProps {
   cloudUserName: string | null;
   isSignedIn: boolean;
   signingIn: boolean;
+  currentHostname: string;
+  isLikelyAuthorizedDomain: boolean;
+  authSettingsUrl: string;
   muted: boolean;
   isFullscreen: boolean;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
   onCloudSignIn: () => void;
+  onCloudSignInRedirect: () => void;
   onCloudSignOut: () => void;
-  onStartSolo: (name: string, color: string, continueSaved: boolean) => void;
-  onStartMultiplayer: (name: string, color: string, roomCode?: string) => void;
+  onStartSolo: (name: string, color: string, continueSaved: boolean, avatarStyle: AvatarStyle) => void;
+  onStartMultiplayer: (name: string, color: string, roomCode?: string, avatarStyle?: AvatarStyle) => void;
 }
 
 const KEY_ART_URL = '/src/assets/images/island_title_keyart_1797071733549.jpg';
@@ -41,11 +47,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   cloudUserName,
   isSignedIn,
   signingIn,
+  currentHostname,
+  isLikelyAuthorizedDomain,
+  authSettingsUrl,
   muted,
   isFullscreen,
   onToggleMute,
   onToggleFullscreen,
   onCloudSignIn,
+  onCloudSignInRedirect,
   onCloudSignOut,
   onStartSolo,
   onStartMultiplayer,
@@ -61,6 +71,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     }
   });
   const [selectedColor, setSelectedColor] = useState<string>(SURVIVOR_COLORS[0]);
+  const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(() => {
+    try {
+      const saved = localStorage.getItem('tidebreak_avatar_style');
+      if (saved === 'heroine' || saved === 'queen' || saved === 'explorer') return saved;
+    } catch {
+      // ignore
+    }
+    return 'heroine';
+  });
   const [roomInput, setRoomInput] = useState<string>(initialRoomCode);
   const [imgFailed, setImgFailed] = useState(false);
 
@@ -68,6 +87,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
     setPlayerName(val);
     try {
       localStorage.setItem('tidebreak_player_name', val);
+    } catch {
+      // ignore
+    }
+  };
+
+  const persistAvatarStyle = (style: AvatarStyle) => {
+    setAvatarStyle(style);
+    try {
+      localStorage.setItem('tidebreak_avatar_style', style);
     } catch {
       // ignore
     }
@@ -88,15 +116,15 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       if (e.code === 'Enter' || e.code === 'Space') {
         e.preventDefault();
         if (modeTab === 'solo') {
-          onStartSolo(playerName, selectedColor, false);
+          onStartSolo(playerName, selectedColor, false, avatarStyle);
         } else {
-          onStartMultiplayer(playerName, selectedColor, roomInput || undefined);
+          onStartMultiplayer(playerName, selectedColor, roomInput || undefined, avatarStyle);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modeTab, playerName, selectedColor, roomInput, onStartSolo, onStartMultiplayer]);
+  }, [modeTab, playerName, selectedColor, avatarStyle, roomInput, onStartSolo, onStartMultiplayer]);
 
   const isConnecting = connectionStatus === 'connecting';
 
@@ -175,7 +203,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         {/* Top quiet world kicker */}
         <div className="flex items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-medium tracking-wide text-[#e2d4bc]/85 pr-24 sm:pr-0">
           <Compass className="w-4 h-4 text-[#f5b841] shrink-0" />
-          <span className="truncate">5 Biomes · Base Building · Island Dakats · Co-op</span>
+          <span className="truncate">4 Island Maps · Story Chapters · Captain Maya · Queen Zara</span>
         </div>
 
         {/* Center Title Lockup + Play Controls */}
@@ -236,9 +264,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             </text>
           </svg>
 
-          <p className="text-xs sm:text-sm md:text-[15px] leading-relaxed text-[#ddd2c0] max-w-md mb-4 sm:mb-6">
-            Harvest wood &amp; stone, build cabins and bonfires, defend against Island Dakats,
-            hunt buried relics, and survive together in real-time co-op.
+          <p className="text-xs sm:text-sm md:text-[15px] leading-relaxed text-[#ddd2c0] max-w-md mb-4 sm:mb-5">
+            Rescue Captain Maya, build cabins &amp; bonfires, sail across 4 island worlds,
+            duel Dakat Queen Zara, and battle rivals in Cloud PvP.
           </p>
 
           {/* Compact Play Card */}
@@ -313,21 +341,59 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
 
+            {/* Hero Style Selector (Heroine, Island Queen, Explorer) */}
+            <div className="mb-3.5 sm:mb-4">
+              <span className="block text-xs font-medium text-[#b5c0c7] mb-1.5">
+                Hero Style
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {AVATAR_STYLES.map((style) => {
+                  const active = avatarStyle === style.id;
+                  return (
+                    <button
+                      key={style.id}
+                      type="button"
+                      onClick={() => persistAvatarStyle(style.id)}
+                      className={`flex flex-col items-start px-2.5 py-2 rounded-lg border text-left transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#2a1f24] border-[#fb7185] text-[#fff6e5]'
+                          : 'bg-[#0b1115] border-[#f5e6cc]/12 text-[#a8b3bc] hover:border-[#f5e6cc]/35 hover:text-[#f5efe6]'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1 text-[11px] sm:text-xs font-display font-bold whitespace-nowrap">
+                        {style.id === 'queen' ? (
+                          <Crown className="w-3 h-3 text-[#f5b841] shrink-0" />
+                        ) : style.id === 'heroine' ? (
+                          <Sparkles className="w-3 h-3 text-[#fb7185] shrink-0" />
+                        ) : (
+                          <Compass className="w-3 h-3 text-[#38bdf8] shrink-0" />
+                        )}
+                        <span>{style.label}</span>
+                      </div>
+                      <span className="text-[10px] text-[#98a6b0] leading-tight mt-0.5 line-clamp-1">
+                        {style.tagline}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
             {modeTab === 'solo' ? (
               <div className="space-y-2.5">
                 {hasSavedSolo && (
                   <button
                     type="button"
-                    onClick={() => onStartSolo(playerName, selectedColor, true)}
+                    onClick={() => onStartSolo(playerName, selectedColor, true, avatarStyle)}
                     className="w-full flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#f5b841] hover:bg-[#fbca5c] active:scale-[0.99] text-[#17120b] font-display font-bold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-5 h-5 fill-current" />
-                    <span>Continue Saved Island</span>
+                    <span>Continue Saved Voyage</span>
                   </button>
                 )}
                 <button
                   type="button"
-                  onClick={() => onStartSolo(playerName, selectedColor, false)}
+                  onClick={() => onStartSolo(playerName, selectedColor, false, avatarStyle)}
                   className={`w-full flex items-center justify-center gap-2 py-3 px-5 rounded-lg font-display font-bold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap ${
                     hasSavedSolo
                       ? 'bg-[#202d35] hover:bg-[#2a3b45] text-[#f5efe6] border border-[#f5e6cc]/15'
@@ -339,10 +405,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   ) : (
                     <Play className="w-5 h-5 fill-current" />
                   )}
-                  <span>{hasSavedSolo ? 'Start Fresh Island' : 'Start Solo Survival'}</span>
+                  <span>{hasSavedSolo ? 'Start Fresh Campaign' : 'Start Story Voyage'}</span>
                 </button>
                 <p className="text-[11px] text-[#b5c0c7] text-center">
-                  Goal: Discover 3 Ancient Relics &amp; build the Sun Beacon to win!
+                  8 Story Chapters, 4 Unlockable Island Maps &amp; Endless Contracts after Island Mastery!
                 </p>
               </div>
             ) : (
@@ -389,7 +455,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <button
                     type="button"
                     disabled={isConnecting || signingIn}
-                    onClick={() => onStartMultiplayer(playerName, selectedColor, 'QUICK')}
+                    onClick={() => onStartMultiplayer(playerName, selectedColor, 'QUICK', avatarStyle)}
                     className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#fb7185] hover:bg-[#fda4af] disabled:opacity-60 active:scale-[0.99] text-[#1f070c] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
                   >
                     <Users className="w-4 h-4" />
@@ -399,7 +465,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <button
                     type="button"
                     disabled={isConnecting || signingIn}
-                    onClick={() => onStartMultiplayer(playerName, selectedColor, undefined)}
+                    onClick={() => onStartMultiplayer(playerName, selectedColor, undefined, avatarStyle)}
                     className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#38bdf8] hover:bg-[#5ccbfa] disabled:opacity-60 active:scale-[0.99] text-[#081a24] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
                   >
                     <Play className="w-4 h-4 fill-current" />
@@ -420,7 +486,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     type="button"
                     disabled={isConnecting || signingIn || !roomInput.trim()}
                     onClick={() =>
-                      onStartMultiplayer(playerName, selectedColor, roomInput.trim())
+                      onStartMultiplayer(playerName, selectedColor, roomInput.trim(), avatarStyle)
                     }
                     className="px-4 py-2 rounded-lg bg-[#22333e] hover:bg-[#2e4452] disabled:opacity-45 text-sm font-semibold text-[#f5efe6] border border-[#f5e6cc]/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -429,7 +495,40 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
 
                 {connectionError && (
-                  <p className="text-xs font-medium text-[#fda4af]">{connectionError}</p>
+                  <div className="space-y-1.5 rounded-lg bg-[#2a1216] border border-[#fb7185]/40 p-2.5">
+                    <p className="text-[11px] font-medium text-[#fda4af] leading-snug">
+                      {connectionError}
+                    </p>
+                    {!isSignedIn && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={signingIn}
+                          onClick={onCloudSignInRedirect}
+                          className="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          Try Redirect Sign-In
+                        </button>
+                        {currentHostname && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(currentHostname).catch(() => {});
+                            }}
+                            className="px-2.5 py-1 rounded bg-[#1d2830] hover:bg-[#2a3944] text-[#e2e8f0] text-[11px] font-mono-num cursor-pointer whitespace-nowrap"
+                          >
+                            Copy: {currentHostname}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {!isSignedIn && !isLikelyAuthorizedDomain && currentHostname && (
+                  <div className="rounded-lg bg-[#1c1a10] border border-[#f5b841]/35 p-2.5 text-[11px] text-[#fde68a] leading-snug">
+                    Running on <span className="font-mono-num font-bold">{currentHostname}</span>. If Google Sign-In shows &ldquo;The requested action is invalid&rdquo;, add this domain under Firebase Console &rarr; Authentication &rarr; Settings &rarr; Authorized domains ({authSettingsUrl.replace('https://', '')}).
+                  </div>
                 )}
               </div>
             )}

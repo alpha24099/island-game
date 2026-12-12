@@ -36,7 +36,7 @@ export const Minimap: React.FC<MinimapProps> = ({
     }
 
     const scale = size / WORLD_SIZE;
-    const { chests, structures, remotePlayers } = engine.getMapEntities();
+    const { chests, structures, remotePlayers, enemies } = engine.getMapEntities();
 
     // Battle Royale Shrinking Storm Zone overlay on Minimap
     if (hud.mode === 'multiplayer' && hud.match && hud.match.phase === 'active') {
@@ -111,7 +111,7 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.fillRect(sx - 2.5, sy - 2.5, 5, 5);
     }
 
-    // Unopened chests (highlight Relic chests clearly so Solo endpoint is obvious!)
+    // Unopened chests (highlight Relic chests clearly!)
     for (const c of chests) {
       if (c.opened) continue;
       if (!c.hasRelic && !hud.discoveredLandmarks.includes(c.landmarkId)) continue;
@@ -126,6 +126,33 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.lineWidth = 1.2;
         ctx.stroke();
       }
+    }
+
+    // Dakat Queen Zara Boss marker (Solo maps 2-4)
+    for (const e of enemies) {
+      if (e.kind !== 'dakat_queen') continue;
+      const bx = e.x * scale;
+      const by = e.y * scale;
+      ctx.fillStyle = '#f43f5e';
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(bx, by, size > 220 ? 6.5 : 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // Companion Captain Maya marker (Solo mode)
+    if (hud.mode === 'solo' && hud.companion) {
+      const mx = hud.companion.x * scale;
+      const my = hud.companion.y * scale;
+      ctx.fillStyle = '#fb7185';
+      ctx.strokeStyle = '#fff1f2';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(mx, my, size > 220 ? 5.2 : 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
     }
 
     // Remote players (alive only; red outline in PvP!)

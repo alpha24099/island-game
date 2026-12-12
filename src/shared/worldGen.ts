@@ -126,13 +126,14 @@ export interface GeneratedWorld {
   enemies: EnemyEntity[];
 }
 
-export function generateIslandWorld(seed: number): GeneratedWorld {
+export function generateIslandWorld(seed: number, islandIndex = 0): GeneratedWorld {
   const rand = mulberry32(seed);
   const nodes: ResourceNode[] = [];
   const chests: TreasureChest[] = [];
   const enemies: EnemyEntity[] = [];
 
   const spawn = getSpawnPoint();
+  const hpScale = islandIndex === 0 ? 1 : islandIndex === 1 ? 1.25 : islandIndex === 2 ? 1.5 : 1.8;
 
   const isTooCloseToNodes = (x: number, y: number, minDist: number): boolean => {
     for (const n of nodes) {
@@ -362,8 +363,17 @@ export function generateIslandWorld(seed: number): GeneratedWorld {
     { kind: 'dakat', x: 2080, y: 1500 },
   ];
 
+  if (islandIndex >= 1) {
+    // Spawn Dakat Queen Zara boss & her royal guard on Islands 2, 3, and 4!
+    enemySpecs.push(
+      { kind: 'dakat_queen', x: 1680, y: 980 },
+      { kind: 'dakat', x: 1580, y: 1020 },
+      { kind: 'dakat', x: 1780, y: 1020 }
+    );
+  }
+
   enemySpecs.forEach((e, idx) => {
-    enemies.push(createEnemy(`enemy_${idx + 1}`, e.kind, e.x, e.y));
+    enemies.push(createEnemy(`enemy_${idx + 1}`, e.kind, e.x, e.y, hpScale));
   });
 
   return { seed, nodes, chests, enemies };
@@ -373,7 +383,8 @@ export function createEnemy(
   id: string,
   kind: EnemyEntity['kind'],
   x: number,
-  y: number
+  y: number,
+  hpScale = 1
 ): EnemyEntity {
   const stats: Record<EnemyEntity['kind'], { hp: number; radius: number }> = {
     crab: { hp: 45, radius: 16 },
@@ -381,8 +392,10 @@ export function createEnemy(
     stalker: { hp: 105, radius: 20 },
     guardian: { hp: 160, radius: 26 },
     dakat: { hp: 115, radius: 19 },
+    dakat_queen: { hp: 310, radius: 24 },
   };
   const s = stats[kind];
+  const scaledHp = Math.round(s.hp * hpScale);
   return {
     id,
     kind,
@@ -392,8 +405,8 @@ export function createEnemy(
     vy: 0,
     homeX: x,
     homeY: y,
-    hp: s.hp,
-    maxHp: s.hp,
+    hp: scaledHp,
+    maxHp: scaledHp,
     radius: s.radius,
     facing: 0,
     state: 'idle',

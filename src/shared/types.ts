@@ -76,7 +76,137 @@ export interface Structure {
   lastActionAt?: number;
 }
 
-export type EnemyKind = 'crab' | 'boar' | 'stalker' | 'guardian' | 'dakat';
+export type EnemyKind = 'crab' | 'boar' | 'stalker' | 'guardian' | 'dakat' | 'dakat_queen';
+
+export type AvatarStyle = 'heroine' | 'queen' | 'explorer';
+
+export interface AvatarStyleDef {
+  id: AvatarStyle;
+  label: string;
+  tagline: string;
+}
+
+export const AVATAR_STYLES: AvatarStyleDef[] = [
+  { id: 'heroine', label: 'Heroine', tagline: 'Blossom hair & sash' },
+  { id: 'queen', label: 'Island Queen', tagline: 'Golden crown & cape' },
+  { id: 'explorer', label: 'Explorer', tagline: 'Classic cap & gear' },
+];
+
+export type IslandThemeId = 'tropical' | 'blossom' | 'frostbloom' | 'crimson';
+
+export interface IslandMapDef {
+  index: number;
+  id: IslandThemeId;
+  name: string;
+  chapterTitle: string;
+  subtitle: string;
+  description: string;
+  accentColor: string;
+  swatches: [string, string, string];
+  enemyHpScale: number;
+  hasQueenBoss: boolean;
+  queenTitle: string;
+}
+
+export const ISLAND_MAPS: IslandMapDef[] = [
+  {
+    index: 0,
+    id: 'tropical',
+    name: 'Tidebreak Cove',
+    chapterTitle: 'Chapter I · Signals in the Surf',
+    subtitle: 'Golden beaches, emerald jungle & Captain Maya’s distress signal',
+    description: 'Build your first camp, rescue Captain Maya from Island Dakats, and light the Sun Beacon.',
+    accentColor: '#f5b841',
+    swatches: ['#1d95b5', '#e8ca8c', '#3ea65b'],
+    enemyHpScale: 1,
+    hasQueenBoss: false,
+    queenTitle: 'Dakat Scout',
+  },
+  {
+    index: 1,
+    id: 'blossom',
+    name: 'Coral Blossom Atoll',
+    chapterTitle: 'Chapter II · Petals on the Tide',
+    subtitle: 'Rose-coral sands, sakura meadows & hidden sea-queen chests',
+    description: 'Sail to a dreamy blossom archipelago, deepen your bond with Maya, and challenge Zara’s vanguard.',
+    accentColor: '#fb7185',
+    swatches: ['#1fa8a8', '#f2b8c6', '#e07aa0'],
+    enemyHpScale: 1.25,
+    hasQueenBoss: true,
+    queenTitle: 'Dakat Queen Zara',
+  },
+  {
+    index: 2,
+    id: 'frostbloom',
+    name: 'Moonveil Frostbloom Isle',
+    chapterTitle: 'Chapter III · Crown of the Sea Queen',
+    subtitle: 'Sapphire twilight sea, frost-mint snow plains & crystal pines',
+    description: 'Brave icy moonlit cliffs, break the Dakat blockade, and defeat Queen Zara in a royal duel.',
+    accentColor: '#7dd3fc',
+    swatches: ['#1e3a78', '#d9ecff', '#8b5cf6'],
+    enemyHpScale: 1.5,
+    hasQueenBoss: true,
+    queenTitle: 'Frost Queen Zara',
+  },
+  {
+    index: 3,
+    id: 'crimson',
+    name: 'Crimson Ember Sanctuary',
+    chapterTitle: 'Chapter IV · Empress of the Horizon',
+    subtitle: 'Obsidian surf, golden-ash shores & volcanic royal citadel',
+    description: 'Conquer the final volcanic stronghold, defeat Empress Zara, and become Archipelago Legend.',
+    accentColor: '#f97316',
+    swatches: ['#2b172c', '#d97742', '#ef4444'],
+    enemyHpScale: 1.8,
+    hasQueenBoss: true,
+    queenTitle: 'Empress Zara',
+  },
+];
+
+export interface CompanionState {
+  name: string;
+  x: number;
+  y: number;
+  facing: number;
+  hp: number;
+  maxHp: number;
+  rescued: boolean;
+  bondLevel: number;
+  bondXp: number;
+  bondXpNext: number;
+  walkCycle: number;
+  sittingFire: boolean;
+  restingHouse: boolean;
+  speechText: string | null;
+  speechUntil: number;
+  lastShotAt: number;
+  lastHealAt: number;
+}
+
+export interface StoryDialogueCard {
+  id: string;
+  chapterLabel: string;
+  title: string;
+  speakerName: string;
+  speakerRole: string;
+  speakerPortrait: 'maya' | 'zara' | 'hero';
+  body: string;
+  rewardText?: string;
+  ctaLabel?: string;
+  unlockIslandIndex?: number;
+}
+
+export interface ActiveQuestView {
+  id: string;
+  chapterTag: string;
+  title: string;
+  objective: string;
+  progressText: string;
+  rewardText: string;
+  isEndgameBounty?: boolean;
+  completedStoryCount: number;
+  totalStoryCount: number;
+}
 
 export interface EnemyEntity {
   id: string;

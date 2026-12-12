@@ -1,4 +1,6 @@
 import {
+  AvatarStyle,
+  CompanionState,
   EnemyEntity,
   LANDMARKS,
   PingEvent,
@@ -58,6 +60,8 @@ export interface RenderState {
   shakeY: number;
   isPvpActive?: boolean;
   isSpectating?: boolean;
+  islandIndex?: number;
+  companion?: CompanionState | null;
   stormZone?: StormZoneState | null;
   compassTarget?: {
     x: number;
@@ -69,6 +73,7 @@ export interface RenderState {
     id: string;
     name: string;
     color: string;
+    avatarStyle?: AvatarStyle;
     x: number;
     y: number;
     facing: number;
@@ -155,7 +160,15 @@ export function renderGameWorld(
   const night = getNightFactor(state.timeOfDay);
 
   ctx.save();
-  ctx.fillStyle = '#0c4365';
+  const oceanBg =
+    state.islandIndex === 1
+      ? '#0d566e'
+      : state.islandIndex === 2
+        ? '#0f2354'
+        : state.islandIndex === 3
+          ? '#22122b'
+          : '#0c4365';
+  ctx.fillStyle = oceanBg;
   ctx.fillRect(0, 0, width, height);
 
   // Apply smooth camera zoom centered on screen
@@ -386,6 +399,7 @@ export function renderGameWorld(
           y: lp.y,
           facing: lp.facing,
           color: lp.color,
+          avatarStyle: lp.avatarStyle ?? 'heroine',
           name: lp.name,
           toolTier: lp.toolTier,
           hasLantern: lp.hasLantern,
@@ -398,6 +412,22 @@ export function renderGameWorld(
           now,
         }),
     });
+  }
+
+  // Captain Maya — Live Female Companion NPC in-world!
+  if (state.companion && !state.companion.restingHouse) {
+    const comp = state.companion;
+    if (
+      comp.x >= viewLeft - pad &&
+      comp.x <= viewLeft + viewW + pad &&
+      comp.y >= viewTop - pad &&
+      comp.y <= viewTop + viewH + pad
+    ) {
+      drawList.push({
+        y: comp.y,
+        draw: () => drawCompanionMaya(ctx, comp, now),
+      });
+    }
   }
 
   drawList.sort((a, b) => a.y - b.y);
@@ -440,7 +470,7 @@ export function renderGameWorld(
   }
   ctx.globalAlpha = 1;
 
-  // 9. Atmospheric golden fireflies at dusk & night
+  // 9. Atmospheric golden fireflies at dusk & night + Island-specific drifting petals / snow / embers!
   if (night > 0.25) {
     const ffAlpha = Math.min(0.85, (night - 0.25) * 1.1);
     for (let i = 0; i < 22; i++) {
@@ -451,6 +481,29 @@ export function renderGameWorld(
       ctx.beginPath();
       ctx.arc(fx, fy, 2.2, 0, Math.PI * 2);
       ctx.fill();
+    }
+  }
+
+  if (state.islandIndex && state.islandIndex >= 1) {
+    const count = 20;
+    for (let i = 0; i < count; i++) {
+      const speedX = state.islandIndex === 1 ? 0.028 : state.islandIndex === 2 ? 0.015 : 0.012;
+      const speedY = state.islandIndex === 3 ? -0.032 : 0.024;
+      const ax = viewLeft + ((((i * 191 + now * speedX + Math.sin(now * 0.002 + i) * 24) % viewW) + viewW) % viewW);
+      const ay = viewTop + ((((i * 149 + now * speedY) % viewH) + viewH) % viewH);
+      if (state.islandIndex === 1) {
+        // Drifting pink sakura blossom petals
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(251, 146, 184, 0.72)' : 'rgba(255, 228, 238, 0.78)';
+        ctx.fillRect(ax, ay, 4, 2.6);
+      } else if (state.islandIndex === 2) {
+        // Gentle frostbloom snowflakes
+        ctx.fillStyle = 'rgba(224, 242, 254, 0.75)';
+        ctx.fillRect(ax, ay, 3, 3);
+      } else {
+        // Rising crimson volcano embers
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(251, 146, 60, 0.75)' : 'rgba(254, 240, 138, 0.72)';
+        ctx.fillRect(ax, ay, 3, 3);
+      }
     }
   }
 
@@ -611,6 +664,9 @@ export function renderGameWorld(
 
       const flicker = Math.sin(now * 0.014) * 9;
       punchLight(lp.x, lp.y, lp.hasLantern ? 280 + flicker : 160, 0.95);
+      if (state.companion && state.companion.rescued && !state.companion.restingHouse) {
+        punchLight(state.companion.x, state.companion.y, 150, 0.85);
+      }
       for (const rp of state.remotePlayers) {
         if (rp.id !== lp.id) {
           punchLight(rp.x, rp.y, rp.hasLantern ? 240 : 120, 0.85);
@@ -1316,7 +1372,109 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
   ctx.ellipse(0, 10, e.radius * 0.9, e.radius * 0.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  if (e.kind === 'dakat') {
+  if (e.kind === 'dakat_queen') {
+    // DAKAT QUEEN ZARA (Rival Female Pirate Boss) — golden crown, crimson royal cloak, flowing dark hair & dual blades!
+    const dir = Math.cos(e.facing) >= 0 ? 1 : -1;
+    const aura = 0.25 + Math.sin(now * 0.008) * 0.12;
+
+    // Crimson boss aura ring
+    ctx.fillStyle = `rgba(244, 63, 94, ${aura.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0, 2, 30, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Flowing royal crimson cloak behind her
+    ctx.fillStyle = '#9f1239';
+    ctx.strokeStyle = '#4c0519';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-14, -12 + bob);
+    ctx.lineTo(-19, 14 + bob);
+    ctx.lineTo(19, 14 + bob);
+    ctx.lineTo(14, -12 + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Dual gilded pirate cutlasses
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.translate(side * 15, -4 + bob);
+      ctx.rotate(e.state === 'attack' ? side * 1.25 : side * 0.42);
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#1e293b';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(side * 12, -8, side * 24, -2);
+      ctx.lineTo(side * 21, 4);
+      ctx.quadraticCurveTo(side * 10, 1, 0, 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#f5be3b';
+      ctx.fillRect(-3, -3, 6, 8);
+      ctx.restore();
+    }
+
+    // Royal corsair armor tunic with gold trim
+    ctx.fillStyle = isHit ? '#ffffff' : '#271224';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 2.2;
+    ctx.fillRect(-13, -12 + bob, 26, 24);
+    ctx.strokeRect(-13, -12 + bob, 26, 24);
+    ctx.fillStyle = '#f5be3b';
+    ctx.fillRect(-13, 2 + bob, 26, 4);
+    ctx.fillRect(-3, -12 + bob, 6, 24);
+
+    // Flowing midnight hair behind head
+    ctx.fillStyle = '#181022';
+    ctx.fillRect(-13, -27 + bob, 26, 20);
+
+    // Head
+    ctx.fillStyle = isHit ? '#ffffff' : '#f1c29b';
+    ctx.fillRect(-10, -28 + bob, 20, 16);
+    ctx.strokeRect(-10, -28 + bob, 20, 16);
+
+    // Side hair locks
+    ctx.fillStyle = '#1f122e';
+    ctx.fillRect(-12, -26 + bob, 4, 15);
+    ctx.fillRect(8, -26 + bob, 4, 15);
+
+    // Golden Pirate Queen Crown with ruby gem
+    ctx.fillStyle = '#f5be3b';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-10, -27 + bob);
+    ctx.lineTo(-9, -36 + bob);
+    ctx.lineTo(-4, -31 + bob);
+    ctx.lineTo(0, -38 + bob);
+    ctx.lineTo(4, -31 + bob);
+    ctx.lineTo(9, -36 + bob);
+    ctx.lineTo(10, -27 + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#f43f5e';
+    ctx.fillRect(-2, -33 + bob, 4, 4);
+
+    // Fierce eyes & crimson lip accent
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(dir * 1 - 6, -21 + bob, 3.5, 3);
+    ctx.fillRect(dir * 1 + 2.5, -21 + bob, 3.5, 3);
+    ctx.fillStyle = '#e11d48';
+    ctx.fillRect(-3, -15 + bob, 6, 2);
+
+    // Prominent Boss Nameplate
+    ctx.font = '800 11px "Outfit", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = 'rgba(15, 8, 12, 0.94)';
+    ctx.strokeText('DAKAT QUEEN ZARA', 0, -45);
+    ctx.fillStyle = '#fde047';
+    ctx.fillText('DAKAT QUEEN ZARA', 0, -45);
+  } else if (e.kind === 'dakat') {
     // ISLAND DAKAT (Sea Bandit Raider) — fierce voxel pirate with red bandanna, eye-mask & curved cutlass!
     const dir = Math.cos(e.facing) >= 0 ? 1 : -1;
 
@@ -1429,12 +1587,187 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
     ctx.fillRect(7, -16 + bob, 5, 4);
   }
 
-  if (e.hp < e.maxHp) {
+  if (e.hp < e.maxHp || e.kind === 'dakat_queen') {
     const pct = Math.max(0, e.hp / e.maxHp);
-    ctx.fillStyle = 'rgba(15, 12, 10, 0.8)';
-    ctx.fillRect(-18, -e.radius - 13, 36, 5);
+    const barW = e.kind === 'dakat_queen' ? 56 : 36;
+    const barY = e.kind === 'dakat_queen' ? -e.radius - 18 : -e.radius - 13;
+    ctx.fillStyle = 'rgba(15, 12, 10, 0.85)';
+    ctx.fillRect(-barW / 2, barY, barW, 6);
+    ctx.fillStyle = e.kind === 'dakat_queen' ? '#f5be3b' : '#fb7185';
+    ctx.fillRect(-barW / 2 + 1, barY + 1, (barW - 2) * pct, 4);
+  }
+
+  ctx.restore();
+}
+
+function drawCompanionMaya(
+  ctx: CanvasRenderingContext2D,
+  comp: CompanionState,
+  now: number
+): void {
+  const isSitting = comp.sittingFire;
+  const breath = Math.sin(now * 0.004) * 1.1;
+  const bob = isSitting ? breath : Math.sin(comp.walkCycle * 10) * 2;
+  const starlight = comp.bondLevel >= 3;
+
+  ctx.save();
+  ctx.translate(comp.x, comp.y);
+
+  // If trapped awaiting rescue, draw pulsing rose rescue ring!
+  if (!comp.rescued) {
+    const pulse = 0.45 + Math.sin(now * 0.007) * 0.3;
+    ctx.strokeStyle = `rgba(251, 113, 133, ${pulse.toFixed(3)})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 26 + Math.sin(now * 0.007) * 4, 0, Math.PI * 2);
+    ctx.stroke();
+  } else if (starlight) {
+    // Subtle Starlight Bond aura at Lv 3+
+    const glow = 0.16 + Math.sin(now * 0.006) * 0.08;
+    ctx.fillStyle = `rgba(251, 113, 133, ${glow.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(0, 2, 22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.beginPath();
+  ctx.ellipse(0, isSitting ? 8 : 12, 13, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (isSitting) {
+    // Sitting warmly beside the player at the bonfire
+    ctx.fillStyle = '#3f352c';
+    ctx.strokeStyle = '#1c1917';
+    ctx.lineWidth = 1.6;
+    ctx.fillRect(-8, 2, 6, 8);
+    ctx.strokeRect(-8, 2, 6, 8);
+    ctx.fillRect(2, 2, 6, 8);
+    ctx.strokeRect(2, 2, 6, 8);
+
+    // Flowing dark hair back
+    ctx.fillStyle = '#2d1a14';
+    ctx.fillRect(-11, -22 + bob, 22, 18);
+
+    // Rose-coral navigator cloak & tunic
+    ctx.fillStyle = '#e11d48';
+    ctx.fillRect(-10, -10 + bob, 20, 15);
+    ctx.strokeRect(-10, -10 + bob, 20, 15);
+    ctx.fillStyle = '#fde68a';
+    ctx.fillRect(-9, -10 + bob, 18, 3);
+
+    // Hands warming toward fire
+    ctx.fillStyle = '#f8cfa6';
+    ctx.fillRect(-7, 1 + bob, 4.5, 5);
+    ctx.fillRect(2.5, 1 + bob, 4.5, 5);
+
+    // Head + braided locks + coral hibiscus flower
+    ctx.fillStyle = '#f8cfa6';
+    ctx.fillRect(-8.5, -23 + bob, 17, 13);
+    ctx.strokeRect(-8.5, -23 + bob, 17, 13);
+    ctx.fillStyle = '#2d1a14';
+    ctx.fillRect(-9.5, -25 + bob, 19, 5);
+    ctx.fillRect(-10, -21 + bob, 3.5, 11);
+    ctx.fillRect(6.5, -21 + bob, 3.5, 11);
     ctx.fillStyle = '#fb7185';
-    ctx.fillRect(-17, -e.radius - 12, 34 * pct, 3);
+    ctx.fillRect(4, -26 + bob, 5, 5);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(5.5, -24.5 + bob, 2, 2);
+
+    // Warm eyes
+    ctx.fillStyle = '#1c1917';
+    ctx.fillRect(-4.5, -16 + bob, 2.5, 2.5);
+    ctx.fillRect(2, -16 + bob, 2.5, 2.5);
+  } else {
+    // Navigator Bow held at side
+    const bowAngle = comp.facing;
+    ctx.save();
+    ctx.translate(Math.cos(bowAngle) * 13, Math.sin(bowAngle) * 13 - 4 + bob);
+    ctx.rotate(bowAngle);
+    ctx.strokeStyle = starlight ? '#fde047' : '#a16207';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(0, 0, 10, -1.1, 1.1);
+    ctx.stroke();
+    ctx.strokeStyle = starlight ? '#f9a8d4' : '#e2e8f0';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(-1.1) * 10, Math.sin(-1.1) * 10);
+    ctx.lineTo(Math.cos(1.1) * 10, Math.sin(1.1) * 10);
+    ctx.stroke();
+    ctx.restore();
+
+    // Flowing hair silhouette behind shoulders
+    ctx.fillStyle = '#2d1a14';
+    ctx.fillRect(-11, -22 + bob, 22, 20);
+
+    // Animated legs
+    const legSwing = Math.sin(comp.walkCycle * 10) * 3;
+    ctx.fillStyle = '#442c24';
+    ctx.fillRect(-6.5, 6 + legSwing * 0.4, 4.5, 7);
+    ctx.fillRect(2, 6 - legSwing * 0.4, 4.5, 7);
+
+    // Navigator Rose-Gold Tunic & Sash
+    ctx.fillStyle = '#e11d48';
+    ctx.strokeStyle = '#1c1917';
+    ctx.lineWidth = 1.9;
+    ctx.fillRect(-9.5, -10 + bob, 19, 17);
+    ctx.strokeRect(-9.5, -10 + bob, 19, 17);
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-9.5, 1 + bob, 19, 3);
+
+    // Head + braided locks + island hibiscus flower
+    ctx.fillStyle = '#f8cfa6';
+    ctx.fillRect(-8.5, -24 + bob, 17, 14);
+    ctx.strokeRect(-8.5, -24 + bob, 17, 14);
+    ctx.fillStyle = '#2d1a14';
+    ctx.fillRect(-9.5, -26 + bob, 19, 5);
+    ctx.fillRect(-10, -22 + bob, 3.5, 13);
+    ctx.fillRect(6.5, -22 + bob, 3.5, 13);
+    // Hibiscus hair blossom
+    ctx.fillStyle = '#fb7185';
+    ctx.fillRect(4, -27 + bob, 5, 5);
+    ctx.fillStyle = '#fef08a';
+    ctx.fillRect(5.5, -25.5 + bob, 2, 2);
+
+    const ex = Math.cos(comp.facing) * 2.5;
+    const ey = Math.sin(comp.facing) * 1.4;
+    ctx.fillStyle = '#1c1917';
+    ctx.fillRect(ex - 4.5, -17 + bob + ey, 2.5, 2.5);
+    ctx.fillRect(ex + 2, -17 + bob + ey, 2.5, 2.5);
+  }
+
+  // Companion Nameplate
+  ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(15, 12, 10, 0.9)';
+  const tag = comp.rescued ? `${comp.name} · ♥${comp.bondLevel}` : `${comp.name} (Rescue!)`;
+  ctx.strokeText(tag, 0, -33);
+  ctx.fillStyle = comp.rescued ? '#fbcfe8' : '#fde047';
+  ctx.fillText(tag, 0, -33);
+
+  // Floating Speech Bubble
+  const activeSpeech =
+    comp.speechText && now < comp.speechUntil
+      ? comp.speechText
+      : !comp.rescued
+        ? 'Help! Dakats trapped me!'
+        : null;
+
+  if (activeSpeech) {
+    ctx.font = '600 11px "Plus Jakarta Sans", sans-serif';
+    const tw = ctx.measureText(activeSpeech).width + 16;
+    ctx.fillStyle = 'rgba(24, 15, 20, 0.93)';
+    ctx.strokeStyle = '#fb7185';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-tw / 2, -62, tw, 22, 6);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff1f2';
+    ctx.fillText(activeSpeech, 0, -47);
   }
 
   ctx.restore();
@@ -1447,6 +1780,7 @@ function drawSurvivor(
     y: number;
     facing: number;
     color: string;
+    avatarStyle?: AvatarStyle;
     name: string;
     toolTier: 1 | 2 | 3;
     hasLantern: boolean;
@@ -1463,6 +1797,7 @@ function drawSurvivor(
     isRival?: boolean;
   }
 ): void {
+  const style: AvatarStyle = p.avatarStyle ?? 'explorer';
   const isSitting = p.activity === 'sitting_fire';
   const breath = Math.sin(p.now * 0.0035) * 1.1;
   const bob = isSitting ? breath : Math.sin(p.walkCycle * 10) * 2.2;
@@ -1514,12 +1849,34 @@ function drawSurvivor(
     ctx.fillRect(3, 1 + bob - rub, 5, 6);
     ctx.strokeRect(3, 1 + bob - rub, 5, 6);
 
-    // Blocky Minecraft-style head facing forward into firelight
+    // Blocky Minecraft-style head facing forward into firelight (with Heroine/Queen styling!)
+    if (style === 'heroine' || style === 'queen') {
+      ctx.fillStyle = '#331d15';
+      ctx.fillRect(-11, -24 + bob, 22, 16);
+    }
     ctx.fillStyle = '#fbd3a9';
     ctx.fillRect(-9, -24 + bob, 18, 14);
     ctx.strokeRect(-9, -24 + bob, 18, 14);
-    ctx.fillStyle = p.color;
-    ctx.fillRect(-9, -25 + bob, 18, 5);
+    if (style === 'heroine') {
+      ctx.fillStyle = '#331d15';
+      ctx.fillRect(-10, -26 + bob, 20, 5);
+      ctx.fillRect(-10, -21 + bob, 3, 11);
+      ctx.fillRect(7, -21 + bob, 3, 11);
+      ctx.fillStyle = '#fb7185';
+      ctx.fillRect(4, -27 + bob, 5, 5);
+    } else if (style === 'queen') {
+      ctx.fillStyle = '#291522';
+      ctx.fillRect(-10, -26 + bob, 20, 5);
+      ctx.fillRect(-10, -21 + bob, 3, 12);
+      ctx.fillRect(7, -21 + bob, 3, 12);
+      ctx.fillStyle = '#f5be3b';
+      ctx.fillRect(-7, -30 + bob, 14, 5);
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-2, -29 + bob, 4, 3);
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-9, -25 + bob, 18, 5);
+    }
     ctx.fillStyle = '#1c1917';
     ctx.fillRect(-5, -17 + bob, 2.5, 2.5);
     ctx.fillRect(2.5, -17 + bob, 2.5, 2.5);
@@ -1576,20 +1933,72 @@ function drawSurvivor(
     ctx.fillRect(-7, 6 + legSwing * 0.4, 5, 7);
     ctx.fillRect(2, 6 - legSwing * 0.4, 5, 7);
 
+    // Royal cape for Island Queen or flowing hair back for Heroine
+    if (style === 'queen') {
+      ctx.fillStyle = '#be123c';
+      ctx.strokeStyle = '#4c0519';
+      ctx.lineWidth = 1.6;
+      ctx.fillRect(-12, -8 + bob, 24, 18);
+      ctx.strokeRect(-12, -8 + bob, 24, 18);
+    }
+    if (style === 'heroine' || style === 'queen') {
+      ctx.fillStyle = style === 'queen' ? '#291522' : '#331d15';
+      ctx.fillRect(-11, -24 + bob, 22, 20);
+    }
+
     // Blocky tunic body
     ctx.fillStyle = p.isHurt ? '#ffffff' : p.color;
     ctx.strokeStyle = '#1c1917';
     ctx.lineWidth = 2;
     ctx.fillRect(-10, -10 + bob, 20, 18);
     ctx.strokeRect(-10, -10 + bob, 20, 18);
+    if (style === 'heroine' || style === 'queen') {
+      // Gold waist sash accent
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(-10, 1 + bob, 20, 3);
+    }
 
-    // Blocky Minecraft-inspired head + explorer cap
+    // Blocky Minecraft-inspired head + Heroine/Queen/Explorer headgear
     ctx.fillStyle = p.isHurt ? '#ffffff' : '#fbd3a9';
     ctx.fillRect(-9, -25 + bob, 18, 15);
     ctx.strokeRect(-9, -25 + bob, 18, 15);
 
-    ctx.fillStyle = p.color;
-    ctx.fillRect(-9, -26 + bob, 18, 5);
+    if (style === 'heroine') {
+      ctx.fillStyle = '#331d15';
+      ctx.fillRect(-10, -27 + bob, 20, 5);
+      ctx.fillRect(-10.5, -22 + bob, 3.5, 13);
+      ctx.fillRect(7, -22 + bob, 3.5, 13);
+      // Hibiscus blossom hair clip
+      ctx.fillStyle = '#fb7185';
+      ctx.fillRect(4, -28 + bob, 5, 5);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(5.5, -26.5 + bob, 2, 2);
+    } else if (style === 'queen') {
+      ctx.fillStyle = '#291522';
+      ctx.fillRect(-10, -27 + bob, 20, 5);
+      ctx.fillRect(-10.5, -22 + bob, 3.5, 13);
+      ctx.fillRect(7, -22 + bob, 3.5, 13);
+      // Golden Island Queen Tiara
+      ctx.fillStyle = '#f5be3b';
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(-8, -26 + bob);
+      ctx.lineTo(-7, -33 + bob);
+      ctx.lineTo(-3, -29 + bob);
+      ctx.lineTo(0, -35 + bob);
+      ctx.lineTo(3, -29 + bob);
+      ctx.lineTo(7, -33 + bob);
+      ctx.lineTo(8, -26 + bob);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(-1.5, -31 + bob, 3, 3);
+    } else {
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-9, -26 + bob, 18, 5);
+    }
 
     const ex = Math.cos(p.facing) * 2.8;
     const ey = Math.sin(p.facing) * 1.6;

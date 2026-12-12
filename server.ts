@@ -274,6 +274,8 @@ function getEnemyLoot(kind: EnemyEntity['kind']): Partial<Record<ResourceKey, nu
       return { stone: 6, iron: 3, crystal: 2, gold: 45 };
     case 'dakat':
       return { gold: 38, iron: 3, food: 3, wood: 4 };
+    case 'dakat_queen':
+      return { gold: 120, crystal: 8, iron: 8, food: 6 };
   }
 }
 

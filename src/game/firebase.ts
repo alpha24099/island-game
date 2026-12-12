@@ -1,9 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserPopupRedirectResolver,
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -81,9 +84,48 @@ void testConnection();
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export function getFirebaseAuthDomainInfo(): {
+  hostname: string;
+  projectId: string;
+  isLikelyAuthorized: boolean;
+  authSettingsUrl: string;
+} {
+  const hostname =
+    typeof window !== 'undefined' ? window.location.hostname : '';
+  const projectId = firebaseConfig.projectId;
+  const isLikelyAuthorized =
+    hostname === `${projectId}.firebaseapp.com` ||
+    hostname === `${projectId}.web.app` ||
+    /^ais-(dev|pre|mob)-.+\.run\.app$/i.test(hostname);
+
+  return {
+    hostname,
+    projectId,
+    isLikelyAuthorized,
+    authSettingsUrl: `https://console.firebase.google.com/project/${projectId}/authentication/settings`,
+  };
+}
+
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(
+    auth,
+    googleProvider,
+    browserPopupRedirectResolver
+  );
   return result.user;
+}
+
+export async function signInWithGoogleRedirect(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider, browserPopupRedirectResolver);
+}
+
+export async function completeRedirectSignIn(): Promise<User | null> {
+  try {
+    const result = await getRedirectResult(auth, browserPopupRedirectResolver);
+    return result?.user ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutUser(): Promise<void> {

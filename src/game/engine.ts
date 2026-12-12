@@ -1,12 +1,16 @@
 import {
+  ActiveQuestView,
+  AvatarStyle,
   canAfford,
   ClientMessage,
+  CompanionState,
   CRAFT_RECIPES,
   CraftItemRecipe,
   createStarterInventory,
   deductCost,
   EnemyEntity,
   Inventory,
+  ISLAND_MAPS,
   LANDMARKS,
   LandmarkId,
   MatchState,
@@ -17,6 +21,7 @@ import {
   ResourceKey,
   ResourceNode,
   ServerMessage,
+  StoryDialogueCard,
   STRUCTURE_RECIPES,
   Structure,
   StructureKind,
@@ -74,6 +79,15 @@ export interface HudSnapshot {
   connectionError: string | null;
   playerName: string;
   playerColor: string;
+  avatarStyle: AvatarStyle;
+  currentIslandIndex: number;
+  unlockedIslands: number[];
+  masteredIslands: number[];
+  voyageCount: number;
+  companion: CompanionState | null;
+  activeQuest: ActiveQuestView | null;
+  queenAliveOnIsland: boolean;
+  canGiftMaya: boolean;
   hp: number;
   maxHp: number;
   hunger: number;
@@ -133,6 +147,22 @@ interface SoloSaveData {
   seed: number;
   playerName: string;
   playerColor: string;
+  avatarStyle?: AvatarStyle;
+  currentIslandIndex?: number;
+  unlockedIslands?: number[];
+  masteredIslands?: number[];
+  queenDefeatedOnIslands?: number[];
+  storyStep?: number;
+  bountyIndex?: number;
+  bountyProgress?: number;
+  voyageCount?: number;
+  hasSatByFire?: boolean;
+  hasRestedInCabin?: boolean;
+  companion?: {
+    rescued: boolean;
+    bondLevel: number;
+    bondXp: number;
+  };
   x: number;
   y: number;
   hp: number;
@@ -168,6 +198,7 @@ export function clearSoloSave(): void {
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
   onToast: (toast: ToastNotice) => void;
+  onStoryCard: (card: StoryDialogueCard) => void;
   onVictory: () => void;
   onGameOver: () => void;
   onTogglePause: () => void;
@@ -217,6 +248,7 @@ export class SurvivalGameEngine {
   // Local player state
   private playerName = 'Castaway';
   private playerColor = '#f59e0b';
+  private avatarStyle: AvatarStyle = 'heroine';
   private px = 1600;
   private py = 2190;
   private pvx = 0;
@@ -247,6 +279,20 @@ export class SurvivalGameEngine {
     structuresBuilt: 0,
     treasuresFound: 0,
   };
+
+  // Multi-Island Archipelago, Story Quests & Companion Captain Maya
+  private currentIslandIndex = 0;
+  private unlockedIslands: Set<number> = new Set([0]);
+  private masteredIslands: Set<number> = new Set();
+  private queenDefeatedOnIslands: Set<number> = new Set();
+  private storyStep = 0;
+  private bountyIndex = 0;
+  private bountyProgress = 0;
+  private voyageCount = 0;
+  private hasSatByFire = false;
+  private hasRestedInCabin = false;
+  private companion: CompanionState | null = null;
+  private mayaAmbientTimer = 18;
 
   // Time & weather
   private dayNumber = 1;
@@ -445,7 +491,8 @@ export class SurvivalGameEngine {
   public async startSolo(
     playerName: string,
     playerColor: string,
-    continueSaved = false
+    continueSaved = false,
+    avatarStyle?: AvatarStyle
   ): Promise<void> {
     this.disconnectSocket();
     this.mode = 'solo';
@@ -455,6 +502,7 @@ export class SurvivalGameEngine {
     this.localPlayerId = 'local_player';
     this.playerName = playerName.trim() || 'Castaway';
     this.playerColor = playerColor;
+    if (avatarStyle) this.avatarStyle = avatarStyle;
     this.resetTransientState();
 
     let saved: SoloSaveData | null = null;
@@ -467,16 +515,40 @@ export class SurvivalGameEngine {
       }
     }
 
+    const islandIndex = saved?.currentIslandIndex ?? 0;
+    this.currentIslandIndex = Math.max(0, Math.min(ISLAND_MAPS.length - 1, islandIndex));
+    this.unlockedIslands = new Set(saved?.unlockedIslands ?? [0]);
+    this.unlockedIslands.add(0);
+    this.unlockedIslands.add(this.currentIslandIndex);
+    this.masteredIslands = new Set(saved?.masteredIslands ?? []);
+    this.queenDefeatedOnIslands = new Set(saved?.queenDefeatedOnIslands ?? []);
+    this.storyStep = saved?.storyStep ?? 0;
+    this.bountyIndex = saved?.bountyIndex ?? 0;
+    this.bountyProgress = saved?.bountyProgress ?? 0;
+    this.voyageCount = saved?.voyageCount ?? 0;
+    this.hasSatByFire = saved?.hasSatByFire ?? false;
+    this.hasRestedInCabin = saved?.hasRestedInCabin ?? false;
+    if (saved?.avatarStyle && !avatarStyle) {
+      this.avatarStyle = saved.avatarStyle;
+    }
+
     const seed = saved?.seed ?? (Math.floor(Math.random() * 899999) + 100000);
     this.seed = seed;
-    const generated = generateIslandWorld(seed);
+    const generated = generateIslandWorld(seed, this.currentIslandIndex);
     this.nodes = new Map(generated.nodes.map((n) => [n.id, n]));
     this.chests = new Map(generated.chests.map((c) => [c.id, c]));
     this.enemies = new Map(generated.enemies.map((e) => [e.id, e]));
     this.structures = new Map();
 
+    // Remove Queen Zara if already defeated on this island in saved state
+    if (this.queenDefeatedOnIslands.has(this.currentIslandIndex)) {
+      for (const [eid, e] of Array.from(this.enemies.entries())) {
+        if (e.kind === 'dakat_queen') this.enemies.delete(eid);
+      }
+    }
+
     const { buildTerrainCanvas } = await import('./terrainCache.ts');
-    this.terrainCanvas = buildTerrainCanvas(seed);
+    this.terrainCanvas = buildTerrainCanvas(seed, this.currentIslandIndex);
 
     if (saved) {
       this.px = saved.x;
@@ -496,7 +568,36 @@ export class SurvivalGameEngine {
         const ch = this.chests.get(cid);
         if (ch) ch.opened = true;
       }
-      this.pushToast('Island Loaded', `Resumed Day ${this.dayNumber} on your island.`, '#f5b841');
+      const rescued = saved.companion?.rescued ?? this.currentIslandIndex > 0;
+      const bondLevel = Math.max(1, Math.min(5, saved.companion?.bondLevel ?? 1));
+      const bondXp = saved.companion?.bondXp ?? 0;
+      this.companion = this.createCompanionState(
+        rescued ? this.px + 42 : 1930,
+        rescued ? this.py + 12 : 2060,
+        rescued,
+        bondLevel,
+        bondXp
+      );
+      if (!rescued && this.currentIslandIndex === 0) {
+        this.spawnMayaGuardDakats();
+      }
+      // If old save already mastered Island 1, immediately unlock Island 2 so player can sail!
+      let maxBeacon = 0;
+      for (const s of this.structures.values()) {
+        if (s.kind === 'beacon' && s.level > maxBeacon) maxBeacon = s.level;
+      }
+      if (maxBeacon >= 3 || (maxBeacon >= 1 && this.inventory.relics >= 3)) {
+        this.masteredIslands.add(this.currentIslandIndex);
+        if (this.currentIslandIndex + 1 < ISLAND_MAPS.length) {
+          this.unlockedIslands.add(this.currentIslandIndex + 1);
+        }
+      }
+      const islandDef = ISLAND_MAPS[this.currentIslandIndex];
+      this.pushToast(
+        `${islandDef.name} Loaded`,
+        `Resumed Day ${this.dayNumber} · ${islandDef.chapterTitle}`,
+        islandDef.accentColor
+      );
     } else {
       const sp = getSpawnPoint();
       this.px = sp.x;
@@ -514,9 +615,11 @@ export class SurvivalGameEngine {
         structuresBuilt: 0,
         treasuresFound: 0,
       };
+      this.companion = this.createCompanionState(1930, 2060, false, 1, 0);
+      this.spawnMayaGuardDakats();
       this.pushToast(
-        'Stranded at Castaway Cove',
-        'Gather wood & stone, build a campfire & cabin, and uncover 3 Ancient Relics!',
+        'Chapter I · Tidebreak Cove',
+        'Light a Campfire, rescue Captain Maya east of the beach, and chart new islands!',
         '#f5b841'
       );
     }
@@ -524,19 +627,125 @@ export class SurvivalGameEngine {
     this.cameraX = this.px;
     this.cameraY = this.py;
     this.recomputeMaxStats();
+    this.evaluateStoryProgress(false);
     this.startLoop();
     this.pushHudSnapshot(true);
+  }
+
+  public async sailToIsland(targetIndex: number): Promise<void> {
+    if (this.mode !== 'solo') return;
+    const clamped = Math.max(0, Math.min(ISLAND_MAPS.length - 1, targetIndex));
+    if (!this.unlockedIslands.has(clamped)) {
+      this.pushToast(
+        'Island Chart Locked',
+        'Complete the current island mastery or story quest to unlock this sea route!',
+        '#fb7185'
+      );
+      return;
+    }
+
+    const def = ISLAND_MAPS[clamped];
+    this.currentIslandIndex = clamped;
+    this.voyageCount += 1;
+    this.victoryAchieved = false;
+    this.victoryDismissed = false;
+    this.activity = 'active';
+    this.activityTargetId = null;
+    this.sleepingToDawn = false;
+    this.buildModeKind = null;
+    this.paused = false;
+
+    const newSeed = Math.floor(Math.random() * 899999) + 100000;
+    this.seed = newSeed;
+    const generated = generateIslandWorld(newSeed, clamped);
+    this.nodes = new Map(generated.nodes.map((n) => [n.id, n]));
+    this.chests = new Map(generated.chests.map((c) => [c.id, c]));
+    this.enemies = new Map(generated.enemies.map((e) => [e.id, e]));
+    this.structures = new Map();
+    this.discoveredLandmarks = new Set(['castaway_cove']);
+
+    // Keep gear, gold, iron, crystal & grant fresh voyage camp supplies; reset island relics for the new map!
+    this.inventory = {
+      wood: Math.max(14, Math.min(this.inventory.wood, 34)),
+      stone: Math.max(10, Math.min(this.inventory.stone, 26)),
+      food: Math.max(10, Math.min(this.inventory.food, 24)),
+      iron: this.inventory.iron,
+      crystal: this.inventory.crystal,
+      gold: this.inventory.gold,
+      relics: 0,
+    };
+
+    const sp = getSpawnPoint();
+    this.px = sp.x;
+    this.py = sp.y;
+    this.cameraX = sp.x;
+    this.cameraY = sp.y;
+    this.timeOfDay = 0.34;
+    this.weather = 'clear';
+    this.recomputeMaxStats();
+    this.hp = this.maxHp;
+    this.hunger = 100;
+    this.stamina = this.maxStamina;
+
+    // Bring Captain Maya right onto the new island shore with you!
+    if (this.companion) {
+      this.companion.rescued = true;
+      this.companion.x = sp.x + 44;
+      this.companion.y = sp.y + 10;
+      this.companion.sittingFire = false;
+      this.companion.restingHouse = false;
+      this.setMayaSpeech(`Welcome to ${def.name}!`, 5500);
+    } else {
+      this.companion = this.createCompanionState(sp.x + 44, sp.y + 10, true, 1, 0);
+    }
+
+    const { buildTerrainCanvas } = await import('./terrainCache.ts');
+    this.terrainCanvas = buildTerrainCanvas(newSeed, clamped);
+
+    soundEngine.playDiscovery();
+    this.spawnBurst(this.px, this.py, def.accentColor, 26);
+
+    if (this.storyStep >= 8 && this.bountyIndex % 4 === 3) {
+      this.advanceEndgameBounty(1);
+    }
+
+    this.evaluateStoryProgress(true);
+    this.saveSoloProgress();
+    this.pushHudSnapshot(true);
+
+    const introBodies: Record<number, string> = {
+      0: 'Back on the golden shores of Tidebreak Cove! A brand-new coast awaits your base and treasures.',
+      1: 'Pink coral sands and drifting sakura petals! Captain Maya spots ancient treasure glints across the atoll — and Dakat Queen Zara’s vanguard is watching from the north.',
+      2: 'Moonlight shimmers across frosted cliffs and crystal pines. Frost Queen Zara rules these waters from the northern caldera — stay warm by your bonfire and prepare for a royal duel!',
+      3: 'Volcanic embers rise from the obsidian shore! Empress Zara awaits at the peak of Crimson Ember Sanctuary. Defeat her and raise the Grand Sun Beacon to become Legend of the Archipelago!',
+    };
+
+    this.callbacks.onStoryCard({
+      id: `voyage_${clamped}_${Date.now()}`,
+      chapterLabel: def.chapterTitle,
+      title: `Arrived at ${def.name}`,
+      speakerName: 'Captain Maya',
+      speakerRole: `Island Navigator · Bond Lv ${this.companion.bondLevel}`,
+      speakerPortrait: 'maya',
+      body: introBodies[clamped] ?? def.description,
+      rewardText: 'Kept all forged gear, Gold & Maya’s Bond + Fresh Voyage Supplies!',
+      ctaLabel: 'Explore New Island',
+    });
   }
 
   public startMultiplayer(
     playerName: string,
     playerColor: string,
-    requestedRoomCode?: string
+    requestedRoomCode?: string,
+    avatarStyle?: AvatarStyle
   ): void {
     this.disconnectSocket();
     this.mode = 'multiplayer';
+    this.currentIslandIndex = 0;
+    this.companion = null;
     this.playerName = playerName.trim() || 'Castaway';
     this.playerColor = playerColor;
+    if (avatarStyle) this.avatarStyle = avatarStyle;
     this.connectionStatus = 'connecting';
     this.connectionError = null;
     this.resetTransientState();
@@ -1364,6 +1573,14 @@ export class SurvivalGameEngine {
   public interactNearby(): void {
     if (this.isDead || this.paused) return;
 
+    // 0. Priority: Rescue Captain Maya if she is trapped nearby!
+    if (this.mode === 'solo' && this.companion && !this.companion.rescued) {
+      if (Math.hypot(this.companion.x - this.px, this.companion.y - this.py) < 105) {
+        this.rescueCompanionMaya();
+        return;
+      }
+    }
+
     // 1. Priority: Open nearest Treasure Chest
     let nearestChest: TreasureChest | null = null;
     let bestChestDist = 78;
@@ -1451,19 +1668,25 @@ export class SurvivalGameEngine {
       this.activity = 'sitting_fire';
       this.sleepingToDawn = false;
       this.fireCrackleTimer = 0.25;
+      this.hasSatByFire = true;
       soundEngine.playFireCrackle();
       this.spawnBurst(candidate.x, candidate.y - 6, '#fde047', 10);
+      if (this.companion?.rescued) {
+        this.setMayaSpeech('This bonfire feels so warm...', 4800);
+      }
       this.pushToast(
         'Sitting Behind the Bonfire',
         'Warming up by the flames · Recovering HP & Stamina · Move or press R to stand up.',
         '#fb923c'
       );
+      this.evaluateStoryProgress(true);
     } else {
       // Step inside your created house to rest!
       this.px = candidate.x;
       this.py = candidate.y;
       this.facing = Math.PI / 2;
       this.activity = 'resting_house';
+      this.hasRestedInCabin = true;
       const isDuskOrNight = this.timeOfDay > 0.68 || this.timeOfDay < 0.25;
       this.sleepingToDawn = this.mode === 'solo' && isDuskOrNight;
       soundEngine.playRestChime();
@@ -1474,6 +1697,7 @@ export class SurvivalGameEngine {
           : 'Safe from Dakats & storms · Rapidly restoring HP · Press R or move to step outside.',
         '#f5b841'
       );
+      this.evaluateStoryProgress(true);
     }
     this.pushHudSnapshot(true);
   }
@@ -1568,11 +1792,15 @@ export class SurvivalGameEngine {
       '#38bdf8',
       1.05
     );
+    if (this.mode === 'solo' && this.storyStep >= 8 && this.bountyIndex % 4 === 1) {
+      this.advanceEndgameBounty(1);
+    }
     if (chest.hasRelic) {
       this.inventory.relics += 1;
+      const islandName = ISLAND_MAPS[this.currentIslandIndex]?.name ?? 'Island';
       this.pushToast(
         `Ancient Relic Found! (${this.inventory.relics}/3)`,
-        'Collect 3 Relics & build a Sun Beacon to achieve Island Mastery!',
+        `Collect 3 Relics & light the Sun Beacon to master ${islandName}!`,
         '#f5be3b'
       );
       this.checkVictory();
@@ -1583,21 +1811,33 @@ export class SurvivalGameEngine {
         '#f5be3b'
       );
     }
+    if (this.mode === 'solo') {
+      this.evaluateStoryProgress(true);
+    }
   }
 
   private checkVictory(): void {
-    if (this.victoryAchieved) return;
+    if (this.mode !== 'solo') return;
     let maxBeacon = 0;
     for (const s of this.structures.values()) {
       if (s.kind === 'beacon' && s.level > maxBeacon) {
         maxBeacon = s.level;
       }
     }
-    if (maxBeacon >= 3 || (maxBeacon >= 1 && this.inventory.relics >= 3)) {
-      this.victoryAchieved = true;
-      soundEngine.playTreasure();
-      if (!this.victoryDismissed) {
-        this.callbacks.onVictory();
+    const masteredNow = maxBeacon >= 3 || (maxBeacon >= 1 && this.inventory.relics >= 3);
+    if (masteredNow) {
+      this.masteredIslands.add(this.currentIslandIndex);
+      if (this.currentIslandIndex + 1 < ISLAND_MAPS.length) {
+        this.unlockedIslands.add(this.currentIslandIndex + 1);
+      }
+      this.evaluateStoryProgress(true);
+      this.saveSoloProgress();
+      if (!this.victoryAchieved) {
+        this.victoryAchieved = true;
+        soundEngine.playTreasure();
+        if (!this.victoryDismissed) {
+          this.callbacks.onVictory();
+        }
       }
     }
   }
@@ -1859,6 +2099,10 @@ export class SurvivalGameEngine {
       this.spawnBurst(s.x, s.y, '#fde68a', 16);
       this.recomputeMaxStats();
       this.checkVictory();
+      this.evaluateStoryProgress(true);
+      if (this.storyStep >= 8 && this.bountyIndex % 4 === 3) {
+        this.advanceEndgameBounty(1);
+      }
     }
 
     this.addFloatingText(ghost.x, ghost.y - 28, `Built ${recipe.name}!`, '#fde047');
@@ -2107,12 +2351,25 @@ export class SurvivalGameEngine {
       stalker: { crystal: 2, gold: 28 },
       guardian: { stone: 6, iron: 3, crystal: 2, gold: 45 },
       dakat: { gold: 38, iron: 3, food: 3, wood: 4 },
+      dakat_queen: { gold: 180, crystal: 6, iron: 6, food: 6 },
     };
     let offset = 0;
     for (const [k, v] of Object.entries(lootMap[enemy.kind])) {
       if (!v) continue;
       this.grantResource(k as ResourceKey, v, enemy.x, enemy.y - offset);
       offset += 18;
+    }
+    if (this.mode === 'solo') {
+      if (this.companion?.rescued) {
+        this.addCompanionBondXp(enemy.kind === 'dakat_queen' ? 40 : 8);
+      }
+      if (this.storyStep >= 8 && this.bountyIndex % 4 === 0) {
+        this.advanceEndgameBounty(1);
+      }
+      if (enemy.kind === 'dakat_queen') {
+        this.handleQueenBossDefeated();
+      }
+      this.evaluateStoryProgress(true);
     }
   }
 
@@ -2428,15 +2685,17 @@ export class SurvivalGameEngine {
         if (d < enemy.radius + 14 && (enemy.state === 'attack' || enemy.state === 'chase')) {
           if (this.activity === 'sitting_fire') this.exitActivity();
           const dmg =
-            enemy.kind === 'guardian'
-              ? 18
-              : enemy.kind === 'dakat'
-                ? 15
-                : enemy.kind === 'stalker'
-                  ? 14
-                  : enemy.kind === 'boar'
-                    ? 12
-                    : 8;
+            enemy.kind === 'dakat_queen'
+              ? 22
+              : enemy.kind === 'guardian'
+                ? 18
+                : enemy.kind === 'dakat'
+                  ? 15
+                  : enemy.kind === 'stalker'
+                    ? 14
+                    : enemy.kind === 'boar'
+                      ? 12
+                      : 8;
           this.hp = Math.max(0, this.hp - dmg);
           this.invulnUntil = now + 950;
           this.hitFlashUntil = now + 180;
@@ -2687,25 +2946,29 @@ export class SurvivalGameEngine {
         ? 9999
         : Math.hypot(this.px - enemy.x, this.py - enemy.y);
       const aggroRange =
-        enemy.kind === 'stalker'
-          ? 370
-          : enemy.kind === 'dakat'
-            ? 340
-            : enemy.kind === 'guardian'
-              ? 270
-              : 225;
+        enemy.kind === 'dakat_queen'
+          ? 410
+          : enemy.kind === 'stalker'
+            ? 370
+            : enemy.kind === 'dakat'
+              ? 340
+              : enemy.kind === 'guardian'
+                ? 270
+                : 225;
       const baseSpd =
         enemy.kind === 'crab'
           ? 82
           : enemy.kind === 'boar'
             ? 106
-            : enemy.kind === 'dakat'
-              ? 116
-              : enemy.kind === 'stalker'
-                ? this.gear.hasLantern && distToPlayer < 190
-                  ? 84
-                  : 122
-                : 74;
+            : enemy.kind === 'dakat_queen'
+              ? 124
+              : enemy.kind === 'dakat'
+                ? 116
+                : enemy.kind === 'stalker'
+                  ? this.gear.hasLantern && distToPlayer < 190
+                    ? 84
+                    : 122
+                  : 74;
 
       if (enemy.state === 'windup') {
         enemy.vx *= 0.85;
@@ -2732,9 +2995,9 @@ export class SurvivalGameEngine {
       } else if (distToPlayer < aggroRange) {
         const ang = Math.atan2(this.py - enemy.y, this.px - enemy.x);
         enemy.facing = ang;
-        if (distToPlayer < (enemy.kind === 'guardian' ? 86 : 72)) {
+        if (distToPlayer < (enemy.kind === 'guardian' || enemy.kind === 'dakat_queen' ? 88 : 72)) {
           enemy.state = 'windup';
-          enemy.stateTimer = enemy.kind === 'guardian' ? 0.62 : 0.46;
+          enemy.stateTimer = enemy.kind === 'guardian' ? 0.62 : enemy.kind === 'dakat_queen' ? 0.42 : 0.46;
           enemy.targetX = this.px;
           enemy.targetY = this.py;
           enemy.vx = 0;
@@ -2788,6 +3051,11 @@ export class SurvivalGameEngine {
         enemy.vy *= -0.4;
       }
     }
+
+    // Companion Captain Maya AI (Solo mode)
+    if (this.mode === 'solo' && this.companion) {
+      this.updateCompanion(dt, now);
+    }
   }
 
   private render(now: number): void {
@@ -2823,12 +3091,15 @@ export class SurvivalGameEngine {
       shakeY,
       isPvpActive,
       isSpectating: this.isSpectating,
+      islandIndex: this.currentIslandIndex,
+      companion: this.mode === 'solo' ? this.companion : null,
       stormZone: this.mode === 'multiplayer' ? this.match?.zone ?? null : null,
       compassTarget,
       localPlayer: {
         id: this.localPlayerId,
         name: this.playerName,
         color: this.playerColor,
+        avatarStyle: this.avatarStyle,
         x: this.px,
         y: this.py,
         facing: this.facing,
@@ -2873,27 +3144,53 @@ export class SurvivalGameEngine {
       return null;
     }
 
-    // Solo Mode: Always guide player toward the endpoint (3 Ancient Relics -> Sun Beacon!)
-    if (this.mode === 'solo' && !this.victoryAchieved) {
-      if (this.inventory.relics < 3) {
-        let bestChest: TreasureChest | null = null;
-        let bestDist = Infinity;
-        for (const c of this.chests.values()) {
-          if (c.opened || !c.hasRelic) continue;
-          const d = Math.hypot(c.x - this.px, c.y - this.py);
-          if (d < bestDist) {
-            bestDist = d;
-            bestChest = c;
+    // Solo Mode: Always guide player toward their active Story Quest / Boss / Relic / Beacon!
+    if (this.mode === 'solo') {
+      // 1. Rescue Captain Maya first!
+      if (this.companion && !this.companion.rescued) {
+        return { x: this.companion.x, y: this.companion.y, label: 'RESCUE MAYA', color: '#fb7185' };
+      }
+      // 2. Guide to Dakat Queen Zara on Maps 2-4 when she is alive and quest targets her (or island mastered)
+      const queen = Array.from(this.enemies.values()).find((e) => e.kind === 'dakat_queen');
+      if (queen && (this.storyStep >= 5 || this.victoryAchieved)) {
+        return {
+          x: queen.x,
+          y: queen.y,
+          label: ISLAND_MAPS[this.currentIslandIndex]?.queenTitle.toUpperCase() ?? 'QUEEN ZARA',
+          color: '#f43f5e',
+        };
+      }
+      // 3. Guide to Ancient Relics / Sun Beacon on current island
+      if (!this.victoryAchieved) {
+        if (this.inventory.relics < 3) {
+          let bestChest: TreasureChest | null = null;
+          let bestDist = Infinity;
+          for (const c of this.chests.values()) {
+            if (c.opened || !c.hasRelic) continue;
+            const d = Math.hypot(c.x - this.px, c.y - this.py);
+            if (d < bestDist) {
+              bestDist = d;
+              bestChest = c;
+            }
+          }
+          if (bestChest) {
+            return { x: bestChest.x, y: bestChest.y, label: 'ANCIENT RELIC', color: '#38bdf8' };
+          }
+        } else {
+          for (const s of this.structures.values()) {
+            if (s.kind === 'beacon') {
+              return { x: s.x, y: s.y, label: 'SUN BEACON', color: '#fde047' };
+            }
           }
         }
-        if (bestChest) {
-          return { x: bestChest.x, y: bestChest.y, label: 'ANCIENT RELIC', color: '#38bdf8' };
-        }
-      } else {
-        for (const s of this.structures.values()) {
-          if (s.kind === 'beacon') {
-            return { x: s.x, y: s.y, label: 'SUN BEACON', color: '#fde047' };
-          }
+      }
+      // 4. After mastering an island, point to any unopened treasure chest or Queen boss
+      if (queen) {
+        return { x: queen.x, y: queen.y, label: 'QUEEN ZARA', color: '#f43f5e' };
+      }
+      for (const c of this.chests.values()) {
+        if (!c.opened) {
+          return { x: c.x, y: c.y, label: 'TREASURE', color: '#fde047' };
         }
       }
     }
@@ -2902,6 +3199,18 @@ export class SurvivalGameEngine {
 
   private computeInteractPrompt(): { x: number; y: number; label: string; sublabel?: string } | null {
     if (this.buildModeKind) return null;
+
+    // Rescue Captain Maya prompt
+    if (this.mode === 'solo' && this.companion && !this.companion.rescued) {
+      if (Math.hypot(this.companion.x - this.px, this.companion.y - this.py) < 110) {
+        return {
+          x: this.companion.x,
+          y: this.companion.y,
+          label: '[E] Rescue Captain Maya!',
+          sublabel: 'Recruit her as your loyal Archer & Navigator',
+        };
+      }
+    }
 
     // Nearest unopened chest
     for (const c of this.chests.values()) {
@@ -3048,6 +3357,571 @@ export class SurvivalGameEngine {
     });
   }
 
+  private createCompanionState(
+    x: number,
+    y: number,
+    rescued: boolean,
+    bondLevel: number,
+    bondXp: number
+  ): CompanionState {
+    return {
+      name: 'Captain Maya',
+      x,
+      y,
+      facing: Math.PI,
+      hp: 140,
+      maxHp: 140,
+      rescued,
+      bondLevel,
+      bondXp,
+      bondXpNext: bondLevel * 60,
+      walkCycle: 0,
+      sittingFire: false,
+      restingHouse: false,
+      speechText: rescued ? 'Ready for adventure!' : 'Help! Dakats trapped me!',
+      speechUntil: Date.now() + 4500,
+      lastShotAt: 0,
+      lastHealAt: 0,
+    };
+  }
+
+  private spawnMayaGuardDakats(): void {
+    const guards = [
+      { id: 'maya_guard_1', x: 1890, y: 2020 },
+      { id: 'maya_guard_2', x: 1975, y: 2100 },
+    ];
+    for (const g of guards) {
+      if (!this.enemies.has(g.id)) {
+        this.enemies.set(g.id, createEnemy(g.id, 'dakat', g.x, g.y, 0.85));
+      }
+    }
+  }
+
+  private setMayaSpeech(text: string, durationMs = 4200): void {
+    if (!this.companion) return;
+    this.companion.speechText = text;
+    this.companion.speechUntil = Date.now() + durationMs;
+  }
+
+  private rescueCompanionMaya(): void {
+    if (!this.companion || this.companion.rescued) return;
+    this.companion.rescued = true;
+    this.companion.bondLevel = Math.max(1, this.companion.bondLevel);
+    this.setMayaSpeech('You saved me! I’ll sail with you!', 5500);
+    soundEngine.playDiscovery();
+    this.spawnBurst(this.companion.x, this.companion.y, '#fb7185', 24);
+    this.inventory.gold += 50;
+    this.inventory.food += 6;
+    this.evaluateStoryProgress(true);
+    this.saveSoloProgress();
+    this.pushHudSnapshot(true);
+
+    this.callbacks.onStoryCard({
+      id: `maya_rescued_${Date.now()}`,
+      chapterLabel: 'Chapter I · Ally Found',
+      title: 'Captain Maya Joins Your Voyage!',
+      speakerName: 'Captain Maya',
+      speakerRole: 'Island Navigator & Archer · Bond Lv 1',
+      speakerPortrait: 'maya',
+      body: '“Thank you! Dakat Queen Zara’s raiders ambushed my sloop and stole my archipelago charts. With my bow at your side, we’ll conquer Tidebreak Cove and sail across the Pink-Sand Blossom Atoll, Moonveil Isle, and beyond!”',
+      rewardText: '+50 Gold · +6 Food · Maya now fights Dakats & heals you!',
+      ctaLabel: 'Adventure Together!',
+    });
+  }
+
+  public giftCompanion(): void {
+    if (this.mode !== 'solo' || !this.companion || !this.companion.rescued || this.isDead || this.paused) {
+      return;
+    }
+    if (this.inventory.food < 2) {
+      this.pushToast('Need 2 Food', 'Gather berries or coconuts to share a meal with Captain Maya!', '#fb7185');
+      return;
+    }
+    this.inventory.food -= 2;
+    this.hp = Math.min(this.maxHp, this.hp + 30);
+    this.stamina = Math.min(this.maxStamina, this.stamina + 30);
+    soundEngine.playEat();
+    soundEngine.playRestChime();
+    this.spawnBurst(this.companion.x, this.companion.y - 10, '#fb7185', 16);
+    this.addFloatingText(this.px, this.py - 30, 'Maya’s Blessing! +30 HP', '#fbcfe8', 1.1);
+
+    const lines = [
+      'Best island berries ever! Stay strong!',
+      'Thank you! My bow is sharper with you here.',
+      'Let’s sit by the bonfire together tonight!',
+      'Queen Zara won’t stand a chance against us!',
+      'These islands feel like home with you.',
+    ];
+    this.setMayaSpeech(lines[Math.floor(Math.random() * lines.length)], 4600);
+    this.addCompanionBondXp(35);
+    this.evaluateStoryProgress(true);
+    this.saveSoloProgress();
+    this.pushHudSnapshot(true);
+  }
+
+  private addCompanionBondXp(amount: number): void {
+    if (!this.companion || !this.companion.rescued) return;
+    if (this.companion.bondLevel >= 5) {
+      this.companion.bondXp = this.companion.bondXpNext;
+      return;
+    }
+    this.companion.bondXp += amount;
+    while (this.companion.bondXp >= this.companion.bondXpNext && this.companion.bondLevel < 5) {
+      this.companion.bondXp -= this.companion.bondXpNext;
+      this.companion.bondLevel += 1;
+      this.companion.bondXpNext = this.companion.bondLevel * 60;
+      soundEngine.playUpgrade();
+      this.spawnBurst(this.companion.x, this.companion.y - 8, '#fde047', 24);
+      this.addFloatingText(
+        this.companion.x,
+        this.companion.y - 36,
+        `Maya Bond Lv ${this.companion.bondLevel}!`,
+        '#fbcfe8',
+        1.25
+      );
+      if (this.companion.bondLevel === 3) {
+        this.pushToast(
+          'Starlight Bow Awakened!',
+          'Captain Maya’s Bond reached Lv 3 — her arrows now blaze with golden Starlight!',
+          '#fb7185'
+        );
+      } else {
+        this.pushToast(
+          `Captain Maya Bond Lv ${this.companion.bondLevel}!`,
+          'Stronger archer strikes & faster navigator healing!',
+          '#fb7185'
+        );
+      }
+    }
+  }
+
+  private updateCompanion(dt: number, now: number): void {
+    const comp = this.companion;
+    if (!comp) return;
+
+    if (!comp.rescued) {
+      comp.sittingFire = false;
+      comp.restingHouse = false;
+      comp.facing = Math.atan2(this.py - comp.y, this.px - comp.x);
+      // Auto-rescue if player walks right up to her or clears both nearby Dakat guards
+      const distPlayer = Math.hypot(this.px - comp.x, this.py - comp.y);
+      const guardsAlive = this.enemies.has('maya_guard_1') || this.enemies.has('maya_guard_2');
+      if (distPlayer < 64 || (distPlayer < 170 && !guardsAlive)) {
+        this.rescueCompanionMaya();
+      }
+      return;
+    }
+
+    // Rest inside cabin with player
+    if (this.activity === 'resting_house') {
+      comp.restingHouse = true;
+      comp.sittingFire = false;
+      comp.x = this.px;
+      comp.y = this.py;
+      return;
+    }
+    comp.restingHouse = false;
+
+    // Sit neatly beside the player on the bonfire log!
+    if (this.activity === 'sitting_fire') {
+      comp.sittingFire = true;
+      const targetX = this.px + 22;
+      const targetY = this.py;
+      comp.x += (targetX - comp.x) * Math.min(1, dt * 8);
+      comp.y += (targetY - comp.y) * Math.min(1, dt * 8);
+      comp.facing = Math.PI / 2;
+      return;
+    }
+    comp.sittingFire = false;
+
+    // Smoothly follow behind player
+    const desiredX = this.px - Math.cos(this.facing) * 44 + 14;
+    const desiredY = this.py - Math.sin(this.facing) * 44 + 10;
+    const dx = desiredX - comp.x;
+    const dy = desiredY - comp.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 340) {
+      // Catch up cleanly if player dashed across a ridge
+      comp.x = this.px + 32;
+      comp.y = this.py + 12;
+    } else if (dist > 22) {
+      const spd = Math.min(225, 115 + dist * 0.9);
+      const nx = comp.x + (dx / dist) * spd * dt;
+      const ny = comp.y + (dy / dist) * spd * dt;
+      if (isWalkableLand(nx, ny, this.seed)) {
+        comp.x = nx;
+        comp.y = ny;
+      } else {
+        comp.x += (dx / dist) * spd * 0.5 * dt;
+        comp.y += (dy / dist) * spd * 0.5 * dt;
+      }
+      comp.facing = Math.atan2(dy, dx);
+      comp.walkCycle += dt * 1.15;
+    }
+
+    // Archer Combat AI: shoot arrows at nearby hostile enemies!
+    const cooldownMs = Math.max(620, 1400 - comp.bondLevel * 150);
+    const range = comp.bondLevel >= 3 ? 330 : 270;
+    if (now - comp.lastShotAt >= cooldownMs) {
+      let nearest: EnemyEntity | null = null;
+      let bestDist = range;
+      for (const e of this.enemies.values()) {
+        const d = Math.hypot(e.x - comp.x, e.y - comp.y);
+        if (d < bestDist) {
+          bestDist = d;
+          nearest = e;
+        }
+      }
+      if (nearest) {
+        comp.lastShotAt = now;
+        comp.facing = Math.atan2(nearest.y - comp.y, nearest.x - comp.x);
+        const dmg = 16 + comp.bondLevel * 7;
+        nearest.hp -= dmg;
+        nearest.hitFlashUntil = now + 140;
+        this.projectiles.push({
+          fromX: comp.x,
+          fromY: comp.y - 10,
+          toX: nearest.x,
+          toY: nearest.y,
+          progress: 0,
+          color: comp.bondLevel >= 3 ? '#fde047' : '#fb7185',
+        });
+        soundEngine.playArrow();
+        if (Math.random() < 0.2) {
+          this.setMayaSpeech(
+            nearest.kind === 'dakat_queen' ? 'Watch out for Queen Zara!' : 'Take this!',
+            2400
+          );
+        }
+        if (nearest.hp <= 0) {
+          this.enemies.delete(nearest.id);
+          this.stats.enemiesDefeated += 1;
+          this.spawnBurst(nearest.x, nearest.y, '#fb7185', 16);
+          this.grantLocalEnemyLoot(nearest);
+          this.pushHudSnapshot(true);
+        }
+      }
+    }
+
+    // Periodic Navigator Blossom Heal when player is hurt
+    if (this.hp < this.maxHp * 0.65 && now - comp.lastHealAt > 14000) {
+      comp.lastHealAt = now;
+      const healAmt = 14 + comp.bondLevel * 5;
+      this.hp = Math.min(this.maxHp, this.hp + healAmt);
+      this.spawnBurst(this.px, this.py - 8, '#f9a8d4', 12);
+      this.addFloatingText(this.px, this.py - 32, `Maya Heal +${healAmt} HP`, '#fbcfe8');
+      this.setMayaSpeech('Stay strong! I’ve got your back!', 3600);
+      soundEngine.playRestChime();
+    }
+
+    // Occasional friendly exploration commentary
+    this.mayaAmbientTimer -= dt;
+    if (this.mayaAmbientTimer <= 0) {
+      this.mayaAmbientTimer = 28 + Math.random() * 20;
+      if (now >= comp.speechUntil) {
+        const islandLines = [
+          `Look how vibrant ${ISLAND_MAPS[this.currentIslandIndex].name} is!`,
+          'Follow the compass arrow — treasure awaits!',
+          'Share 2 Food with me anytime for a Bond boost!',
+          'Let’s rest at a Cabin or sit by the Bonfire soon.',
+        ];
+        this.setMayaSpeech(islandLines[Math.floor(Math.random() * islandLines.length)], 4000);
+      }
+    }
+  }
+
+  private handleQueenBossDefeated(): void {
+    const def = ISLAND_MAPS[this.currentIslandIndex];
+    this.queenDefeatedOnIslands.add(this.currentIslandIndex);
+    if (this.currentIslandIndex + 1 < ISLAND_MAPS.length) {
+      this.unlockedIslands.add(this.currentIslandIndex + 1);
+    }
+    if (this.storyStep >= 8 && this.bountyIndex % 4 === 2) {
+      this.advanceEndgameBounty(1);
+    }
+    soundEngine.playTreasure();
+    this.saveSoloProgress();
+
+    const nextIsland = ISLAND_MAPS[this.currentIslandIndex + 1];
+    this.callbacks.onStoryCard({
+      id: `queen_defeated_${this.currentIslandIndex}_${Date.now()}`,
+      chapterLabel: def.chapterTitle,
+      title: `${def.queenTitle} Defeated!`,
+      speakerName: def.queenTitle,
+      speakerRole: 'Rival Pirate Sovereign',
+      speakerPortrait: 'zara',
+      body: nextIsland
+        ? `“Impossible... you and Captain Maya broke my guard! Fine — take my royal chest. If you dare chase my flagship to ${nextIsland.name}, my armada will be waiting!”`
+        : '“You bested my Crimson Citadel and claimed the crown of the archipelago... The seas are yours, Island Legend!”',
+      rewardText: nextIsland
+        ? `+180 Gold · +6 Crystal · Unlocked New Map: ${nextIsland.name}!`
+        : '+180 Gold · +6 Crystal · Empress Zara Vanquished!',
+      ctaLabel: nextIsland ? `Chart ${nextIsland.name}` : 'Celebrate Victory',
+      unlockIslandIndex: nextIsland?.index,
+    });
+  }
+
+  private advanceEndgameBounty(delta: number): void {
+    const targets = [4, 2, 1, 1];
+    const target = targets[this.bountyIndex % 4];
+    this.bountyProgress += delta;
+    if (this.bountyProgress >= target) {
+      this.bountyProgress = 0;
+      const completedIdx = this.bountyIndex % 4;
+      this.bountyIndex += 1;
+      const goldBonus = 85 + completedIdx * 35;
+      this.inventory.gold += goldBonus;
+      this.inventory.crystal += 3;
+      this.addCompanionBondXp(30);
+      soundEngine.playTreasure();
+      this.pushToast(
+        'Archipelago Contract Complete!',
+        `+${goldBonus} Gold · +3 Crystal · Next contract auto-assigned!`,
+        '#fde047'
+      );
+    }
+  }
+
+  private evaluateStoryProgress(notify: boolean): void {
+    if (this.mode !== 'solo') return;
+    let safety = 0;
+    while (safety++ < 8 && this.storyStep < 8) {
+      let done = false;
+      const chestsOpenedHere = Array.from(this.chests.values()).filter((c) => c.opened).length;
+      const hasBeacon = Array.from(this.structures.values()).some((s) => s.kind === 'beacon');
+
+      if (this.storyStep === 0) {
+        done = this.hasSatByFire;
+      } else if (this.storyStep === 1) {
+        done = Boolean(this.companion?.rescued);
+      } else if (this.storyStep === 2) {
+        done = this.hasRestedInCabin;
+      } else if (this.storyStep === 3) {
+        done = this.masteredIslands.has(0) || this.unlockedIslands.has(1);
+      } else if (this.storyStep === 4) {
+        done = this.currentIslandIndex >= 1 && (chestsOpenedHere >= 3 || this.masteredIslands.has(1));
+      } else if (this.storyStep === 5) {
+        done =
+          (this.companion?.bondLevel ?? 1) >= 3 &&
+          (this.queenDefeatedOnIslands.has(1) || this.masteredIslands.has(1));
+      } else if (this.storyStep === 6) {
+        done = this.queenDefeatedOnIslands.has(2) || this.masteredIslands.has(2);
+      } else if (this.storyStep === 7) {
+        done =
+          this.currentIslandIndex === 3 &&
+          this.queenDefeatedOnIslands.has(3) &&
+          (hasBeacon || this.masteredIslands.has(3));
+      }
+
+      if (!done) break;
+
+      const completedStep = this.storyStep;
+      this.storyStep += 1;
+
+      if (completedStep === 0 && notify) {
+        this.inventory.gold += 25;
+        this.inventory.wood += 6;
+        soundEngine.playDiscovery();
+        this.pushToast('Quest Complete: Light the First Flame!', '+25 Gold · +6 Wood · Next: Rescue Captain Maya!', '#f5b841');
+      } else if (completedStep === 1 && notify) {
+        // Rescue story card already celebrates this!
+      } else if (completedStep === 2 && notify) {
+        this.inventory.gold += 50;
+        this.inventory.iron += 5;
+        soundEngine.playDiscovery();
+        this.pushToast('Quest Complete: Cozy Sanctuary!', '+50 Gold · +5 Iron · Next: Master Tidebreak Cove!', '#4ade80');
+      } else if (completedStep === 3) {
+        this.unlockedIslands.add(1);
+        if (notify) {
+          this.inventory.gold += 120;
+          this.inventory.crystal += 4;
+          this.pushToast(
+            'New Map Unlocked: Coral Blossom Atoll!',
+            'Open Map (M) or Victory Screen to sail to the Pink-Sand Blossom Island!',
+            '#fb7185'
+          );
+        }
+      } else if (completedStep === 4 && notify) {
+        this.inventory.gold += 100;
+        this.inventory.iron += 6;
+        this.addCompanionBondXp(50);
+        soundEngine.playDiscovery();
+        this.pushToast('Quest Complete: Blossom Treasure Hunt!', '+100 Gold · +6 Iron · +50 Maya Bond!', '#fb7185');
+      } else if (completedStep === 5) {
+        this.unlockedIslands.add(2);
+        if (notify) {
+          this.inventory.gold += 160;
+          this.inventory.crystal += 6;
+          this.pushToast(
+            'New Map Unlocked: Moonveil Frostbloom Isle!',
+            'Sail to the Frostbloom Isle to face Frost Queen Zara!',
+            '#7dd3fc'
+          );
+        }
+      } else if (completedStep === 6) {
+        this.unlockedIslands.add(3);
+        if (notify) {
+          this.inventory.gold += 220;
+          this.inventory.crystal += 8;
+          this.pushToast(
+            'Final Map Unlocked: Crimson Ember Sanctuary!',
+            'Sail to the volcanic citadel for the final showdown with Empress Zara!',
+            '#f97316'
+          );
+        }
+      } else if (completedStep === 7 && notify) {
+        this.inventory.gold += 400;
+        soundEngine.playTreasure();
+        this.callbacks.onStoryCard({
+          id: `archipelago_legend_${Date.now()}`,
+          chapterLabel: 'Grand Finale · Legend Crowned',
+          title: 'Sovereign of the Archipelago!',
+          speakerName: 'Captain Maya',
+          speakerRole: `First Mate · Bond Lv ${this.companion?.bondLevel ?? 3}`,
+          speakerPortrait: 'maya',
+          body: '“Every island from golden Tidebreak Cove to Crimson Ember Sanctuary sings our name! From now on, endless Archipelago Contracts will keep new treasures, voyages, and battles coming whenever you wish to sail!”',
+          rewardText: '+400 Gold · Endless Archipelago Contracts Unlocked!',
+          ctaLabel: 'Continue Legendary Voyages',
+        });
+      }
+    }
+  }
+
+  private getActiveQuestView(): ActiveQuestView | null {
+    if (this.mode !== 'solo') return null;
+    const totalStoryCount = 8;
+    const chestsOpenedHere = Array.from(this.chests.values()).filter((c) => c.opened).length;
+    const bondLv = this.companion?.bondLevel ?? 1;
+
+    if (this.storyStep === 0) {
+      return {
+        id: 'q1',
+        chapterTag: 'Ch. I · Task 1/8',
+        title: 'Light the First Flame',
+        objective: 'Build a Campfire (1) & Sit behind it (R)',
+        progressText: this.hasSatByFire ? '1/1' : '0/1',
+        rewardText: '+25 Gold · +6 Wood',
+        completedStoryCount: 0,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 1) {
+      return {
+        id: 'q2',
+        chapterTag: 'Ch. I · Task 2/8',
+        title: 'Rescue Captain Maya',
+        objective: 'Follow the pink arrow east & rescue Maya (E)',
+        progressText: this.companion?.rescued ? '1/1' : '0/1',
+        rewardText: 'Recruit Archer Ally · +50 Gold',
+        completedStoryCount: 1,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 2) {
+      return {
+        id: 'q3',
+        chapterTag: 'Ch. I · Task 3/8',
+        title: 'Build a Cozy Cabin',
+        objective: 'Build a Cabin (2) & Rest inside (R)',
+        progressText: this.hasRestedInCabin ? '1/1' : '0/1',
+        rewardText: '+50 Gold · +5 Iron',
+        completedStoryCount: 2,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 3) {
+      return {
+        id: 'q4',
+        chapterTag: 'Ch. I Finale · 4/8',
+        title: 'Master Tidebreak Cove',
+        objective: 'Find 3 Relics & light Sun Beacon (6) to unlock Map 2',
+        progressText: `${this.inventory.relics}/3 Relics`,
+        rewardText: 'Unlock Coral Blossom Atoll!',
+        completedStoryCount: 3,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 4) {
+      return {
+        id: 'q5',
+        chapterTag: 'Ch. II · Task 5/8',
+        title: 'Sail to Coral Blossom Atoll',
+        objective:
+          this.currentIslandIndex < 1
+            ? 'Open Map (M) → Sail to Coral Blossom Atoll!'
+            : 'Open 3 Treasure Chests on Coral Blossom Atoll',
+        progressText: this.currentIslandIndex < 1 ? 'Open Voyage Map' : `${Math.min(3, chestsOpenedHere)}/3 Chests`,
+        rewardText: '+100 Gold · +50 Maya Bond',
+        completedStoryCount: 4,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 5) {
+      return {
+        id: 'q6',
+        chapterTag: 'Ch. II Finale · 6/8',
+        title: 'Starlight Bow & Queen Zara',
+        objective: 'Reach Maya Bond Lv 3 (Gift Food) & defeat Queen Zara on Map 2',
+        progressText: `Bond Lv ${bondLv}/3 · ${this.queenDefeatedOnIslands.has(1) ? 'Zara Beat' : 'Zara Alive'}`,
+        rewardText: 'Unlock Moonveil Frostbloom Isle!',
+        completedStoryCount: 5,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 6) {
+      return {
+        id: 'q7',
+        chapterTag: 'Ch. III · Task 7/8',
+        title: 'Duel of the Frost Queen',
+        objective:
+          this.currentIslandIndex < 2
+            ? 'Open Map (M) → Sail to Moonveil Frostbloom Isle!'
+            : 'Defeat Frost Queen Zara in the northern tundra',
+        progressText: this.currentIslandIndex < 2 ? 'Sail to Map 3' : 'Boss Active',
+        rewardText: 'Unlock Crimson Ember Sanctuary!',
+        completedStoryCount: 6,
+        totalStoryCount,
+      };
+    }
+    if (this.storyStep === 7) {
+      return {
+        id: 'q8',
+        chapterTag: 'Ch. IV Finale · 8/8',
+        title: 'Empress of the Archipelago',
+        objective:
+          this.currentIslandIndex < 3
+            ? 'Open Map (M) → Sail to Crimson Ember Sanctuary!'
+            : 'Defeat Empress Zara & build a Sun Beacon (6)',
+        progressText: this.queenDefeatedOnIslands.has(3) ? 'Build Beacon' : 'Defeat Empress',
+        rewardText: '+400 Gold · Endless Contracts!',
+        completedStoryCount: 7,
+        totalStoryCount,
+      };
+    }
+
+    // Infinite Endgame Archipelago Contracts
+    const idx = this.bountyIndex % 4;
+    const contracts = [
+      { title: 'Dakat Patrol Bounty', objective: 'Defeat 4 Island Dakats or wildlife', target: 4, reward: '+85 Gold · +3 Crystal' },
+      { title: 'Treasure Hunter Contract', objective: 'Open 2 Hidden Treasure Chests', target: 2, reward: '+120 Gold · +3 Crystal' },
+      { title: 'Royal Showdown Contract', objective: 'Defeat Dakat Queen Zara on Maps 2–4', target: 1, reward: '+155 Gold · +3 Crystal' },
+      { title: 'Archipelago Builder', objective: 'Sail to any Island Map or build a Structure', target: 1, reward: '+190 Gold · +3 Crystal' },
+    ];
+    const c = contracts[idx];
+    return {
+      id: `bounty_${this.bountyIndex}`,
+      chapterTag: `Contract #${this.bountyIndex + 1}`,
+      title: c.title,
+      objective: c.objective,
+      progressText: `${Math.min(c.target, this.bountyProgress)}/${c.target}`,
+      rewardText: c.reward,
+      isEndgameBounty: true,
+      completedStoryCount: 8,
+      totalStoryCount,
+    };
+  }
+
   private saveSoloProgress(): void {
     if (this.mode !== 'solo') return;
     try {
@@ -3055,6 +3929,24 @@ export class SurvivalGameEngine {
         seed: this.seed,
         playerName: this.playerName,
         playerColor: this.playerColor,
+        avatarStyle: this.avatarStyle,
+        currentIslandIndex: this.currentIslandIndex,
+        unlockedIslands: Array.from(this.unlockedIslands),
+        masteredIslands: Array.from(this.masteredIslands),
+        queenDefeatedOnIslands: Array.from(this.queenDefeatedOnIslands),
+        storyStep: this.storyStep,
+        bountyIndex: this.bountyIndex,
+        bountyProgress: this.bountyProgress,
+        voyageCount: this.voyageCount,
+        hasSatByFire: this.hasSatByFire,
+        hasRestedInCabin: this.hasRestedInCabin,
+        companion: this.companion
+          ? {
+              rescued: this.companion.rescued,
+              bondLevel: this.companion.bondLevel,
+              bondXp: this.companion.bondXp,
+            }
+          : undefined,
         x: Math.round(this.px),
         y: Math.round(this.py),
         hp: Math.round(this.hp),
@@ -3083,10 +3975,31 @@ export class SurvivalGameEngine {
     const biome = getBiomeAt(this.px, this.py, this.seed);
     const biomeLabels: Record<typeof biome, string> = {
       deep_water: 'Deep Ocean',
-      shallow_water: 'Turquoise Lagoon',
-      sand: 'Sunlit Beach',
-      grass: 'Coastal Meadow',
-      jungle: 'Emerald Jungle',
+      shallow_water: this.currentIslandIndex === 2 ? 'Glacial Cove' : 'Turquoise Lagoon',
+      sand:
+        this.currentIslandIndex === 1
+          ? 'Coral Pink Beach'
+          : this.currentIslandIndex === 2
+            ? 'Frost Shore'
+            : this.currentIslandIndex === 3
+              ? 'Golden Ash Coast'
+              : 'Sunlit Beach',
+      grass:
+        this.currentIslandIndex === 1
+          ? 'Blossom Meadow'
+          : this.currentIslandIndex === 2
+            ? 'Snowbloom Tundra'
+            : this.currentIslandIndex === 3
+              ? 'Ember Highlands'
+              : 'Coastal Meadow',
+      jungle:
+        this.currentIslandIndex === 1
+          ? 'Sakura Grove'
+          : this.currentIslandIndex === 2
+            ? 'Moonveil Pines'
+            : this.currentIslandIndex === 3
+              ? 'Scorched Timber'
+              : 'Emerald Jungle',
       ruins: 'Sun Temple Ruins',
       crystal: 'Crystal Ridge',
       volcano: 'Obsidian Caldera',
@@ -3160,13 +4073,13 @@ export class SurvivalGameEngine {
       ? this.remotePlayers.get(this.spectateTargetId)?.name ?? null
       : null;
 
-    const soloGoalText = this.victoryAchieved
-      ? 'Island Mastered! Explore endlessly'
-      : this.inventory.relics >= 3
-        ? beaconLevel >= 1
-          ? 'Island Mastered!'
-          : '3/3 Relics Found — Build Sun Beacon (6) to Win!'
-        : `End Goal: Find ${this.inventory.relics}/3 Relics + Build Sun Beacon`;
+    const activeQuest = this.getActiveQuestView();
+    const islandDef = ISLAND_MAPS[this.currentIslandIndex] ?? ISLAND_MAPS[0];
+    const soloGoalText = activeQuest
+      ? `${islandDef.name} · ${activeQuest.title} (${activeQuest.progressText})`
+      : `${islandDef.name} · Explore Archipelago`;
+
+    const queenAliveOnIsland = Array.from(this.enemies.values()).some((e) => e.kind === 'dakat_queen');
 
     const score =
       this.inventory.gold +
@@ -3174,7 +4087,8 @@ export class SurvivalGameEngine {
       this.stats.enemiesDefeated * 30 +
       this.localKills * 150 +
       this.discoveredLandmarks.size * 80 +
-      this.inventory.relics * 250;
+      this.inventory.relics * 250 +
+      this.masteredIslands.size * 500;
 
     this.callbacks.onHudUpdate({
       mode: this.mode,
@@ -3183,6 +4097,18 @@ export class SurvivalGameEngine {
       connectionError: this.connectionError,
       playerName: this.playerName,
       playerColor: this.playerColor,
+      avatarStyle: this.avatarStyle,
+      currentIslandIndex: this.currentIslandIndex,
+      unlockedIslands: Array.from(this.unlockedIslands).sort((a, b) => a - b),
+      masteredIslands: Array.from(this.masteredIslands).sort((a, b) => a - b),
+      voyageCount: this.voyageCount,
+      companion: this.mode === 'solo' && this.companion ? { ...this.companion } : null,
+      activeQuest,
+      queenAliveOnIsland,
+      canGiftMaya:
+        this.mode === 'solo' &&
+        Boolean(this.companion?.rescued) &&
+        this.inventory.food >= 2,
       hp: Math.round(this.hp),
       maxHp: this.maxHp,
       hunger: Math.round(this.hunger),
@@ -3237,6 +4163,11 @@ export class SurvivalGameEngine {
   }
 
   private getQuickInteractLabel(): string | null {
+    if (this.mode === 'solo' && this.companion && !this.companion.rescued) {
+      if (Math.hypot(this.companion.x - this.px, this.companion.y - this.py) < 110) {
+        return 'Rescue';
+      }
+    }
     for (const c of this.chests.values()) {
       if (!c.opened && Math.hypot(c.x - this.px, c.y - this.py) < 82) {
         return c.buried ? 'Dig' : 'Open';

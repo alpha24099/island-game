@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Anchor,
   Apple,
   ArrowUpCircle,
   BedDouble,
@@ -9,9 +10,11 @@ import {
   CloudRain,
   Compass,
   Copy,
+  Crown,
   Eye,
   Flame,
   Gamepad2,
+  Gift,
   Hammer,
   Heart,
   LogOut,
@@ -23,6 +26,7 @@ import {
   Pause,
   Play,
   Shield,
+  Sparkles,
   Sun,
   Swords,
   Users,
@@ -32,6 +36,7 @@ import {
 } from 'lucide-react';
 import {
   canAfford,
+  ISLAND_MAPS,
   ResourceKey,
   STRUCTURE_ORDER,
   STRUCTURE_RECIPES,
@@ -65,6 +70,7 @@ interface GameHudProps {
   onRoastFood: () => void;
   onSleepUntilDawn: () => void;
   onQuickPing: (text: string) => void;
+  onGiftCompanion: () => void;
   onStartMatch: () => void;
   onCycleSpectate: () => void;
   onTouchMove: (dx: number, dy: number) => void;
@@ -179,6 +185,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRoastFood,
   onSleepUntilDawn,
   onQuickPing,
+  onGiftCompanion,
   onStartMatch,
   onCycleSpectate,
   onTouchMove,
@@ -187,6 +194,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [showPingMenu, setShowPingMenu] = useState(false);
+  const currentIsland = ISLAND_MAPS[hud.currentIslandIndex] ?? ISLAND_MAPS[0];
 
   const match = hud.match;
   const renderGoalOrMatchBanner = (compact: boolean) => {
@@ -269,6 +277,66 @@ export const GameHud: React.FC<GameHudProps> = ({
       );
     }
 
+    if (hud.mode === 'solo' && hud.activeQuest) {
+      const q = hud.activeQuest;
+      const canVoyage = hud.unlockedIslands.length > 1;
+      return (
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 bg-[#15120f]/94 border border-[#f5b841]/45 rounded-xl px-2.5 py-1.5 sm:px-3.5 sm:py-2 shadow-lg max-w-[94vw] sm:max-w-[540px]">
+          <button
+            type="button"
+            onClick={onOpenMap}
+            title="Open Sea Charts & Story Progress"
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer group"
+          >
+            <div
+              className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg flex items-center justify-center shrink-0 border"
+              style={{
+                backgroundColor: q.isEndgameBounty ? '#2c1824' : '#261e12',
+                borderColor: q.isEndgameBounty ? 'rgba(251,113,133,0.45)' : 'rgba(245,184,65,0.45)',
+              }}
+            >
+              {q.isEndgameBounty ? (
+                <Sparkles className="w-3.5 h-3.5 text-[#fb7185]" />
+              ) : (
+                <Crown className="w-3.5 h-3.5 text-[#f5b841]" />
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className="text-[9px] sm:text-[10px] font-mono-num font-bold uppercase tracking-wider shrink-0"
+                  style={{ color: currentIsland.accentColor }}
+                >
+                  {q.chapterTag}
+                </span>
+                <span className="text-[#f5e6cc]/30 text-[10px]" aria-hidden="true">·</span>
+                <span className="text-[11px] sm:text-xs font-display font-bold text-[#fff6e5] truncate group-hover:text-[#fde68a] transition-colors">
+                  {q.title}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] text-[#cfc2ad] leading-tight">
+                <span className="truncate">{q.objective}</span>
+                <span className="font-mono-num font-bold text-[#fde68a] shrink-0">
+                  [{q.progressText}]
+                </span>
+              </div>
+            </div>
+          </button>
+
+          {canVoyage && (
+            <button
+              type="button"
+              onClick={onOpenMap}
+              className="flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg bg-[#fb7185] hover:bg-[#fda4af] text-[#1f070c] text-[10px] sm:text-[11px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Anchor className="w-3 h-3" />
+              <span>{compact ? 'Sail' : 'Sail Map'}</span>
+            </button>
+          )}
+        </div>
+      );
+    }
+
     if (hud.mode === 'solo' && hud.soloGoalText) {
       return (
         <button
@@ -308,72 +376,109 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* TOP BAR AREA */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-start justify-between gap-2">
-          {/* Top-Left: Vitals & Day/Biome Readout */}
-          <div className="pointer-events-auto bg-[#15120f]/92 border border-[#f5e6cc]/16 rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 w-[156px] sm:w-60 shadow-lg shrink-0">
-            {/* Health */}
-            <div className="flex items-center gap-1.5 sm:gap-2 mb-1 sm:mb-1.5">
-              <Heart className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#fb7185] shrink-0 fill-current" />
-              <div className="flex-1 h-2 sm:h-2.5 bg-[#29221d] rounded-sm overflow-hidden">
-                <div
-                  className="h-full bg-[#fb7185] transition-[width] duration-150"
-                  style={{ width: `${hpPct}%` }}
-                />
+          {/* Top-Left: Vitals & Day/Biome Readout + Captain Maya Companion Card */}
+          <div className="flex flex-col gap-1.5 shrink-0">
+            <div className="pointer-events-auto bg-[#15120f]/92 border border-[#f5e6cc]/16 rounded-xl px-2.5 py-2 sm:px-3.5 sm:py-2.5 w-[156px] sm:w-60 shadow-lg">
+              {/* Health */}
+              <div className="flex items-center gap-1.5 sm:gap-2 mb-1 sm:mb-1.5">
+                <Heart className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#fb7185] shrink-0 fill-current" />
+                <div className="flex-1 h-2 sm:h-2.5 bg-[#29221d] rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-[#fb7185] transition-[width] duration-150"
+                    style={{ width: `${hpPct}%` }}
+                  />
+                </div>
+                <span className="text-[10px] sm:text-[11px] font-mono-num text-[#f5efe6] w-9 sm:w-12 text-right">
+                  {hud.hp}/{hud.maxHp}
+                </span>
               </div>
-              <span className="text-[10px] sm:text-[11px] font-mono-num text-[#f5efe6] w-9 sm:w-12 text-right">
-                {hud.hp}/{hud.maxHp}
-              </span>
-            </div>
 
-            {/* Hunger */}
-            <div className="flex items-center gap-1.5 sm:gap-2 mb-1 sm:mb-1.5">
-              <Apple className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#4ade80] shrink-0" />
-              <div className="flex-1 h-2 sm:h-2.5 bg-[#29221d] rounded-sm overflow-hidden">
-                <div
-                  className="h-full bg-[#4ade80] transition-[width] duration-150"
-                  style={{ width: `${hungerPct}%` }}
-                />
+              {/* Hunger */}
+              <div className="flex items-center gap-1.5 sm:gap-2 mb-1 sm:mb-1.5">
+                <Apple className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#4ade80] shrink-0" />
+                <div className="flex-1 h-2 sm:h-2.5 bg-[#29221d] rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-[#4ade80] transition-[width] duration-150"
+                    style={{ width: `${hungerPct}%` }}
+                  />
+                </div>
+                <span className="text-[10px] sm:text-[11px] font-mono-num text-[#d8d0c4] w-9 sm:w-12 text-right">
+                  {hud.hunger}%
+                </span>
               </div>
-              <span className="text-[10px] sm:text-[11px] font-mono-num text-[#d8d0c4] w-9 sm:w-12 text-right">
-                {hud.hunger}%
-              </span>
-            </div>
 
-            {/* Stamina */}
-            <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2">
-              <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#f5b841] shrink-0" />
-              <div className="flex-1 h-1.5 bg-[#29221d] rounded-sm overflow-hidden">
-                <div
-                  className="h-full bg-[#f5b841] transition-[width] duration-100"
-                  style={{ width: `${staminaPct}%` }}
-                />
+              {/* Stamina */}
+              <div className="flex items-center gap-1.5 sm:gap-2 mb-1.5 sm:mb-2">
+                <Flame className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#f5b841] shrink-0" />
+                <div className="flex-1 h-1.5 bg-[#29221d] rounded-sm overflow-hidden">
+                  <div
+                    className="h-full bg-[#f5b841] transition-[width] duration-100"
+                    style={{ width: `${staminaPct}%` }}
+                  />
+                </div>
+                <span className="text-[10px] sm:text-[11px] font-mono-num text-[#b8afa2] w-9 sm:w-12 text-right">
+                  {hud.stamina}
+                </span>
               </div>
-              <span className="text-[10px] sm:text-[11px] font-mono-num text-[#b8afa2] w-9 sm:w-12 text-right">
-                {hud.stamina}
-              </span>
-            </div>
 
-            {/* Day / Weather / Biome line */}
-            <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-medium text-[#d8cdbc] pt-1 border-t border-[#f5e6cc]/10 truncate">
-              {hud.weather === 'storm' ? (
-                <CloudLightning className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#38bdf8] shrink-0" />
-              ) : hud.weather === 'rain' ? (
-                <CloudRain className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#7dd3fc] shrink-0" />
-              ) : isNight ? (
-                <Moon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#a78bfa] shrink-0" />
-              ) : (
-                <Sun className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#f5b841] shrink-0" />
+              {/* Day / Weather / Biome line */}
+              <div className="flex items-center gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] font-medium text-[#d8cdbc] pt-1 border-t border-[#f5e6cc]/10 truncate">
+                {hud.weather === 'storm' ? (
+                  <CloudLightning className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#38bdf8] shrink-0" />
+                ) : hud.weather === 'rain' ? (
+                  <CloudRain className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#7dd3fc] shrink-0" />
+                ) : isNight ? (
+                  <Moon className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#a78bfa] shrink-0" />
+                ) : (
+                  <Sun className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#f5b841] shrink-0" />
+                )}
+                <span className="font-mono-num shrink-0">D{hud.dayNumber}</span>
+                <span aria-hidden="true">·</span>
+                <span className="hidden sm:inline shrink-0">{getTimeLabel(hud.timeOfDay)}</span>
+                <span className="hidden sm:inline" aria-hidden="true">·</span>
+                <span className="truncate text-[#f5efe6]">
+                  {hud.mode === 'solo' ? currentIsland.name : hud.currentBiome}
+                </span>
+              </div>
+
+              {(hud.sheltered || hud.nearFire) && (
+                <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-[#4ade80] mt-1 truncate">
+                  <Shield className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{hud.sheltered ? 'Sheltered · Healing' : 'Warm Fire · Healing'}</span>
+                </div>
               )}
-              <span className="font-mono-num shrink-0">D{hud.dayNumber}</span>
-              <span aria-hidden="true">·</span>
-              <span className="hidden sm:inline shrink-0">{getTimeLabel(hud.timeOfDay)}</span>
-              <span className="hidden sm:inline" aria-hidden="true">·</span>
-              <span className="truncate text-[#f5efe6]">{hud.currentBiome}</span>
             </div>
 
-            {(hud.sheltered || hud.nearFire) && (
-              <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-medium text-[#4ade80] mt-1 truncate">
-                <Shield className="w-3 h-3 shrink-0" />
-                <span className="truncate">{hud.sheltered ? 'Sheltered · Healing' : 'Warm Fire · Healing'}</span>
+            {/* Captain Maya Companion Bond Mini-Card (Solo mode once rescued) */}
+            {hud.mode === 'solo' && hud.companion?.rescued && (
+              <div className="pointer-events-auto flex items-center justify-between gap-1.5 bg-[#1b1216]/94 border border-[#fb7185]/40 rounded-xl px-2.5 py-1.5 w-[156px] sm:w-60 shadow-lg">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-display font-bold text-[#ffe4e6]">
+                    <Heart className="w-3 h-3 text-[#fb7185] fill-current shrink-0" />
+                    <span className="truncate">Maya · Lv {hud.companion.bondLevel}</span>
+                  </div>
+                  <div className="mt-1 h-1.5 bg-[#331a22] rounded-sm overflow-hidden">
+                    <div
+                      className="h-full bg-[#fb7185] transition-[width] duration-200"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((hud.companion.bondXp / Math.max(1, hud.companion.bondXpNext)) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!hud.canGiftMaya}
+                  onClick={onGiftCompanion}
+                  title="Gift 2 Food to Captain Maya (+35 Bond XP & Heal)"
+                  className="flex items-center gap-1 px-2 py-1 rounded-lg bg-[#fb7185] hover:bg-[#fda4af] disabled:bg-[#2c1c22] disabled:text-[#8f717a] text-[#1f070c] text-[10px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Gift className="w-3 h-3" />
+                  <span>Gift</span>
+                </button>
               </div>
             )}
           </div>
@@ -501,7 +606,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 className="md:mt-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 md:py-1 md:w-full rounded-lg md:rounded-md bg-[#15120f]/92 border border-[#f5e6cc]/18 text-[11px] font-semibold text-[#e2d6c3] hover:border-[#f5b841] transition-colors cursor-pointer whitespace-nowrap"
               >
                 <MapIcon className="w-3.5 h-3.5 text-[#f5b841]" />
-                <span>Map · {hud.discoveredLandmarks.length}/5</span>
+                <span>
+                  {hud.mode === 'solo'
+                    ? `Voyage · ${hud.currentIslandIndex + 1}/4`
+                    : `Map · ${hud.discoveredLandmarks.length}/5`}
+                </span>
               </button>
             </div>
           </div>

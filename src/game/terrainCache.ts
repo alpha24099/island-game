@@ -3,8 +3,8 @@ import { fbm, getBiomeAt, getIslandElevation } from '../shared/worldGen.ts';
 
 export const TERRAIN_CANVAS_SIZE = 800; // 4 world pixels per terrain pixel (each 32px Minecraft block = 8px tile)
 
-// Generates a crisp, tactile Minecraft-inspired voxel-tile island terrain bitmap with beveled block shading
-export function buildTerrainCanvas(seed: number): HTMLCanvasElement {
+// Generates a crisp, tactile Minecraft-inspired voxel-tile island terrain bitmap with 4 distinct archipelago map themes
+export function buildTerrainCanvas(seed: number, islandIndex = 0): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
   canvas.width = TERRAIN_CANVAS_SIZE;
   canvas.height = TERRAIN_CANVAS_SIZE;
@@ -24,13 +24,11 @@ export function buildTerrainCanvas(seed: number): HTMLCanvasElement {
       const bx = Math.floor(px / tilePx);
       const tx = px % tilePx;
 
-      // Sample center of voxel block for crisp biome block edges + smooth elevation blend
       const blockCenterX = (bx + 0.5) * tilePx * scale;
       const blockCenterY = (by + 0.5) * tilePx * scale;
       const elev = getIslandElevation(blockCenterX, blockCenterY, seed);
       const biome = getBiomeAt(blockCenterX, blockCenterY, seed);
 
-      // Deterministic pixel speckle inside each block (classic Minecraft block grain)
       const pixHash =
         (((px * 374761393 + py * 668265263 + seed * 1442695041) ^ (px * 1274126177)) >>> 0) %
         100;
@@ -40,7 +38,6 @@ export function buildTerrainCanvas(seed: number): HTMLCanvasElement {
       const pixelGrain = (pixHash / 100 - 0.5) * 16;
       const macroTex = (fbm(wx * 0.015, wy * 0.015, seed + 77) - 0.5) * 20;
 
-      // Subtle voxel bevel: top/left rim lighter, bottom/right rim darker on solid land blocks
       let bevel = 0;
       const isLand = biome !== 'deep_water' && biome !== 'shallow_water';
       if (isLand) {
@@ -48,7 +45,6 @@ export function buildTerrainCanvas(seed: number): HTMLCanvasElement {
         else if (tx === tilePx - 1 || ty === tilePx - 1) bevel = -11;
       }
 
-      // Check northern/southern neighbor elevation to paint subtle Minecraft cliff step edges
       const southElev = getIslandElevation(blockCenterX, blockCenterY + tilePx * scale, seed);
       const cliffStep = isLand && elev - southElev > 0.045 && ty >= tilePx - 2 ? -26 : 0;
 
@@ -56,71 +52,264 @@ export function buildTerrainCanvas(seed: number): HTMLCanvasElement {
       let g = 75;
       let b = 104;
 
-      if (biome === 'deep_water') {
-        const t = Math.max(0, Math.min(1, elev / 0.3));
-        r = 12 + t * 14;
-        g = 64 + t * 46;
-        b = 104 + t * 48;
-        // Subtle water shimmer pixel pattern
-        if (ty === 2 && (tx + by) % 4 === 0) {
-          r += 12;
-          g += 18;
-          b += 20;
+      if (islandIndex === 1) {
+        // ISLAND 2: CORAL BLOSSOM ATOLL — turquoise seas, rose-coral pink sands, blossom meadows & jade groves
+        if (biome === 'deep_water') {
+          const t = Math.max(0, Math.min(1, elev / 0.3));
+          r = 12 + t * 20;
+          g = 86 + t * 50;
+          b = 112 + t * 44;
+          if (ty === 2 && (tx + by) % 4 === 0) {
+            r += 16;
+            g += 22;
+            b += 20;
+          }
+        } else if (biome === 'shallow_water') {
+          const t = Math.max(0, Math.min(1, (elev - 0.3) / 0.08));
+          r = 46 + t * 64;
+          g = 176 + t * 38;
+          b = 186 + t * 24;
+          if (elev > 0.362) {
+            r += 50;
+            g += 26;
+            b += 34;
+          }
+        } else if (biome === 'sand') {
+          const t = (elev - 0.38) / 0.11;
+          r = 242 + t * 8 + blockTint * 0.5;
+          g = 192 + t * 10 + blockTint * 0.5 + macroTex * 0.35;
+          b = 198 + t * 10 + blockTint * 0.4;
+        } else if (biome === 'grass') {
+          r = 108 + blockTint + macroTex * 0.6;
+          g = 176 + blockTint + macroTex * 0.7;
+          b = 126 + blockTint * 0.6;
+          // Abundant pink sakura & hibiscus blossom petals on ground!
+          if (blockHash > 74 && tx === 3 && ty === 3) {
+            r = 252;
+            g = 148;
+            b = 184;
+          } else if (blockHash < 18 && tx === 4 && ty === 4) {
+            r = 255;
+            g = 228;
+            b = 238;
+          }
+        } else if (biome === 'jungle') {
+          r = 68 + blockTint * 0.7 + macroTex * 0.5;
+          g = 138 + blockTint + macroTex * 0.6;
+          b = 102 + blockTint * 0.6;
+          if (blockHash > 84 && tx === 2 && ty === 5) {
+            r = 244;
+            g = 114;
+            b = 182;
+          }
+        } else if (biome === 'ruins') {
+          const checker = ((bx + by) % 2) * 10;
+          r = 178 + checker + blockTint * 0.5;
+          g = 152 + checker + blockTint * 0.5;
+          b = 156 + checker + blockTint * 0.4;
+        } else if (biome === 'crystal') {
+          r = 132 + blockTint * 0.8 + macroTex * 0.5;
+          g = 86 + blockTint * 0.7;
+          b = 156 + blockTint + macroTex * 0.7;
+        } else if (biome === 'volcano') {
+          const dPeak = Math.hypot(wx - 1660, wy - 720);
+          if (dPeak < 76 && (blockHash > 70 || macroTex > 4)) {
+            r = 251;
+            g = 113;
+            b = 133;
+          } else {
+            r = 88 + blockTint * 0.8;
+            g = 62 + blockTint * 0.7;
+            b = 82 + blockTint * 0.7;
+          }
         }
-      } else if (biome === 'shallow_water') {
-        const t = Math.max(0, Math.min(1, (elev - 0.3) / 0.08));
-        r = 26 + t * 44;
-        g = 152 + t * 48;
-        b = 178 + t * 24;
-        if (elev > 0.362) {
-          r += 46;
-          g += 38;
-          b += 26;
+      } else if (islandIndex === 2) {
+        // ISLAND 3: MOONVEIL FROSTBLOOM ISLE — midnight sapphire sea, silver-snow beaches, frost-mint tundra & violet pines
+        if (biome === 'deep_water') {
+          const t = Math.max(0, Math.min(1, elev / 0.3));
+          r = 14 + t * 18;
+          g = 34 + t * 38;
+          b = 86 + t * 56;
+          if (ty === 2 && (tx + by) % 4 === 0) {
+            r += 18;
+            g += 24;
+            b += 30;
+          }
+        } else if (biome === 'shallow_water') {
+          const t = Math.max(0, Math.min(1, (elev - 0.3) / 0.08));
+          r = 56 + t * 58;
+          g = 122 + t * 54;
+          b = 188 + t * 38;
+          if (elev > 0.362) {
+            r += 54;
+            g += 58;
+            b += 46;
+          }
+        } else if (biome === 'sand') {
+          const t = (elev - 0.38) / 0.11;
+          r = 204 + t * 22 + blockTint * 0.4;
+          g = 224 + t * 18 + blockTint * 0.4;
+          b = 242 + t * 10 + blockTint * 0.3;
+        } else if (biome === 'grass') {
+          r = 166 + blockTint * 0.7 + macroTex * 0.6;
+          g = 206 + blockTint * 0.7 + macroTex * 0.6;
+          b = 222 + blockTint * 0.6;
+          if (blockHash > 84 && tx === 3 && ty === 3) {
+            r = 192;
+            g = 132;
+            b = 252;
+          }
+        } else if (biome === 'jungle') {
+          r = 72 + blockTint * 0.7 + macroTex * 0.5;
+          g = 114 + blockTint * 0.8 + macroTex * 0.6;
+          b = 144 + blockTint * 0.8;
+        } else if (biome === 'ruins') {
+          const checker = ((bx + by) % 2) * 12;
+          r = 128 + checker + blockTint * 0.5;
+          g = 148 + checker + blockTint * 0.5;
+          b = 182 + checker + blockTint * 0.5;
+        } else if (biome === 'crystal') {
+          r = 112 + blockTint * 0.8 + macroTex * 0.6;
+          g = 94 + blockTint * 0.7;
+          b = 194 + blockTint + macroTex * 0.8;
+        } else if (biome === 'volcano') {
+          const dPeak = Math.hypot(wx - 1660, wy - 720);
+          if (dPeak < 76 && (blockHash > 70 || macroTex > 4)) {
+            r = 56;
+            g = 189;
+            b = 248;
+          } else {
+            r = 56 + blockTint * 0.7;
+            g = 64 + blockTint * 0.7;
+            b = 98 + blockTint * 0.8;
+          }
         }
-      } else if (biome === 'sand') {
-        const t = (elev - 0.38) / 0.11;
-        r = 230 + t * 12 + blockTint * 0.6 + macroTex * 0.5;
-        g = 202 + t * 10 + blockTint * 0.5 + macroTex * 0.4;
-        b = 140 + t * 8 + blockTint * 0.4;
-      } else if (biome === 'grass') {
-        r = 92 + blockTint + macroTex * 0.7;
-        g = 164 + blockTint + macroTex * 0.8;
-        b = 76 + blockTint * 0.6;
-        // Tiny pixel grass blades / wildflowers on some blocks
-        if (blockHash > 88 && tx === 3 && ty === 3) {
-          r = 248;
-          g = 220;
-          b = 96;
-        } else if (blockHash < 10 && tx === 4 && ty === 4) {
-          r = 244;
-          g = 114;
-          b = 142;
+      } else if (islandIndex >= 3) {
+        // ISLAND 4: CRIMSON EMBER SANCTUARY — obsidian sea, amber-gold ash beaches & royal volcanic citadel
+        if (biome === 'deep_water') {
+          const t = Math.max(0, Math.min(1, elev / 0.3));
+          r = 34 + t * 24;
+          g = 18 + t * 18;
+          b = 44 + t * 26;
+          if (ty === 2 && (tx + by) % 4 === 0) {
+            r += 24;
+            g += 12;
+            b += 14;
+          }
+        } else if (biome === 'shallow_water') {
+          const t = Math.max(0, Math.min(1, (elev - 0.3) / 0.08));
+          r = 98 + t * 58;
+          g = 48 + t * 38;
+          b = 64 + t * 28;
+          if (elev > 0.362) {
+            r += 62;
+            g += 34;
+            b += 18;
+          }
+        } else if (biome === 'sand') {
+          const t = (elev - 0.38) / 0.11;
+          r = 196 + t * 18 + blockTint * 0.6;
+          g = 136 + t * 14 + blockTint * 0.5;
+          b = 94 + t * 8 + blockTint * 0.4;
+        } else if (biome === 'grass') {
+          r = 128 + blockTint + macroTex * 0.7;
+          g = 88 + blockTint * 0.7 + macroTex * 0.5;
+          b = 66 + blockTint * 0.6;
+          if (blockHash > 86 && tx === 3 && ty === 3) {
+            r = 251;
+            g = 191;
+            b = 36;
+          }
+        } else if (biome === 'jungle') {
+          r = 86 + blockTint * 0.7 + macroTex * 0.5;
+          g = 56 + blockTint * 0.6;
+          b = 58 + blockTint * 0.6;
+        } else if (biome === 'ruins') {
+          const checker = ((bx + by) % 2) * 12;
+          r = 148 + checker + blockTint * 0.5;
+          g = 112 + checker + blockTint * 0.4;
+          b = 88 + checker + blockTint * 0.4;
+        } else if (biome === 'crystal') {
+          r = 148 + blockTint * 0.8 + macroTex * 0.6;
+          g = 62 + blockTint * 0.6;
+          b = 116 + blockTint * 0.8;
+        } else if (biome === 'volcano') {
+          const dPeak = Math.hypot(wx - 1660, wy - 720);
+          if (dPeak < 95 && (blockHash > 62 || macroTex > 3)) {
+            r = 255;
+            g = 132;
+            b = 38;
+          } else {
+            r = 56 + blockTint * 0.7;
+            g = 42 + blockTint * 0.6;
+            b = 46 + blockTint * 0.6;
+          }
         }
-      } else if (biome === 'jungle') {
-        r = 50 + blockTint * 0.8 + macroTex * 0.6;
-        g = 126 + blockTint + macroTex * 0.7;
-        b = 58 + blockTint * 0.6;
-      } else if (biome === 'ruins') {
-        // Carved mossy cobblestone blocks
-        const checker = ((bx + by) % 2) * 10;
-        const mossy = blockHash > 62 ? 16 : 0;
-        r = 136 + checker - mossy * 0.4 + blockTint * 0.6;
-        g = 138 + checker + mossy + blockTint * 0.6;
-        b = 112 + checker - mossy * 0.5 + blockTint * 0.5;
-      } else if (biome === 'crystal') {
-        r = 84 + blockTint * 0.8 + macroTex * 0.6;
-        g = 78 + blockTint * 0.7 + macroTex * 0.5;
-        b = 128 + blockTint + macroTex * 0.8;
-      } else if (biome === 'volcano') {
-        const dPeak = Math.hypot(wx - 1660, wy - 720);
-        if (dPeak < 76 && (blockHash > 72 || macroTex > 4)) {
-          r = 248;
-          g = 118;
-          b = 42;
-        } else {
-          r = 68 + blockTint * 0.8;
-          g = 58 + blockTint * 0.7;
-          b = 60 + blockTint * 0.7;
+      } else {
+        // ISLAND 1: TIDEBREAK COVE — classic golden tropical survival island
+        if (biome === 'deep_water') {
+          const t = Math.max(0, Math.min(1, elev / 0.3));
+          r = 12 + t * 14;
+          g = 64 + t * 46;
+          b = 104 + t * 48;
+          if (ty === 2 && (tx + by) % 4 === 0) {
+            r += 12;
+            g += 18;
+            b += 20;
+          }
+        } else if (biome === 'shallow_water') {
+          const t = Math.max(0, Math.min(1, (elev - 0.3) / 0.08));
+          r = 26 + t * 44;
+          g = 152 + t * 48;
+          b = 178 + t * 24;
+          if (elev > 0.362) {
+            r += 46;
+            g += 38;
+            b += 26;
+          }
+        } else if (biome === 'sand') {
+          const t = (elev - 0.38) / 0.11;
+          r = 230 + t * 12 + blockTint * 0.6 + macroTex * 0.5;
+          g = 202 + t * 10 + blockTint * 0.5 + macroTex * 0.4;
+          b = 140 + t * 8 + blockTint * 0.4;
+        } else if (biome === 'grass') {
+          r = 92 + blockTint + macroTex * 0.7;
+          g = 164 + blockTint + macroTex * 0.8;
+          b = 76 + blockTint * 0.6;
+          if (blockHash > 88 && tx === 3 && ty === 3) {
+            r = 248;
+            g = 220;
+            b = 96;
+          } else if (blockHash < 10 && tx === 4 && ty === 4) {
+            r = 244;
+            g = 114;
+            b = 142;
+          }
+        } else if (biome === 'jungle') {
+          r = 50 + blockTint * 0.8 + macroTex * 0.6;
+          g = 126 + blockTint + macroTex * 0.7;
+          b = 58 + blockTint * 0.6;
+        } else if (biome === 'ruins') {
+          const checker = ((bx + by) % 2) * 10;
+          const mossy = blockHash > 62 ? 16 : 0;
+          r = 136 + checker - mossy * 0.4 + blockTint * 0.6;
+          g = 138 + checker + mossy + blockTint * 0.6;
+          b = 112 + checker - mossy * 0.5 + blockTint * 0.5;
+        } else if (biome === 'crystal') {
+          r = 84 + blockTint * 0.8 + macroTex * 0.6;
+          g = 78 + blockTint * 0.7 + macroTex * 0.5;
+          b = 128 + blockTint + macroTex * 0.8;
+        } else if (biome === 'volcano') {
+          const dPeak = Math.hypot(wx - 1660, wy - 720);
+          if (dPeak < 76 && (blockHash > 72 || macroTex > 4)) {
+            r = 248;
+            g = 118;
+            b = 42;
+          } else {
+            r = 68 + blockTint * 0.8;
+            g = 58 + blockTint * 0.7;
+            b = 60 + blockTint * 0.7;
+          }
         }
       }
 
