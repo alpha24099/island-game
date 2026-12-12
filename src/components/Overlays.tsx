@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Compass,
@@ -37,12 +37,12 @@ interface CraftModalProps {
 
 export const CraftModal: React.FC<CraftModalProps> = ({ hud, onCraft, onClose }) => {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-4">
-      <div className="w-full max-w-lg bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 p-3 sm:p-4">
+      <div className="w-full max-w-lg max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-4 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between mb-3 sm:mb-4">
           <div className="flex items-center gap-2.5">
             <Hammer className="w-5 h-5 text-[#f5b841]" />
-            <h2 className="text-xl font-display font-bold text-[#fff6e5]">
+            <h2 className="text-lg sm:text-xl font-display font-bold text-[#fff6e5]">
               Explorer Crafting Bench
             </h2>
           </div>
@@ -73,7 +73,7 @@ export const CraftModal: React.FC<CraftModalProps> = ({ hud, onCraft, onClose })
             return (
               <div
                 key={r.id}
-                className="flex items-center justify-between gap-4 p-3.5 rounded-xl bg-[#1e1a16] border border-[#f5e6cc]/10"
+                className="flex items-center justify-between gap-3 sm:gap-4 p-3 sm:p-3.5 rounded-xl bg-[#1e1a16] border border-[#f5e6cc]/10"
               >
                 <div className="min-w-0">
                   <div className="text-sm font-display font-bold text-[#fff5e4]">
@@ -89,7 +89,7 @@ export const CraftModal: React.FC<CraftModalProps> = ({ hud, onCraft, onClose })
                   type="button"
                   disabled={owned || locked || !affordable}
                   onClick={() => onCraft(r.id)}
-                  className={`px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`px-3.5 sm:px-4 py-2 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     owned
                       ? 'bg-[#1d3126] text-[#6ee7b7] cursor-default'
                       : locked
@@ -117,13 +117,32 @@ interface MapModalProps {
 }
 
 export const MapModal: React.FC<MapModalProps> = ({ engine, hud, onClose }) => {
+  const [mapSize, setMapSize] = useState<number>(() =>
+    typeof window !== 'undefined' && window.innerWidth < 640 ? 230 : 340
+  );
+
+  useEffect(() => {
+    const updateSize = () => {
+      const vw = window.visualViewport?.width ?? window.innerWidth;
+      const vh = window.visualViewport?.height ?? window.innerHeight;
+      if (vw < 640 || vh < 520) {
+        setMapSize(Math.max(190, Math.min(240, Math.floor(Math.min(vw - 64, vh - 160)))));
+      } else {
+        setMapSize(340);
+      }
+    };
+    updateSize();
+    window.addEventListener('resize', updateSize);
+    return () => window.removeEventListener('resize', updateSize);
+  }, []);
+
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-4">
-      <div className="w-full max-w-3xl bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-6 shadow-2xl">
-        <div className="flex items-center justify-between mb-4">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-3 sm:p-4">
+      <div className="w-full max-w-3xl max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-4 sm:p-6 shadow-2xl">
+        <div className="flex items-center justify-between mb-3 sm:mb-4">
           <div className="flex items-center gap-2.5">
             <Compass className="w-5 h-5 text-[#f5b841]" />
-            <h2 className="text-xl font-display font-bold text-[#fff6e5]">
+            <h2 className="text-lg sm:text-xl font-display font-bold text-[#fff6e5]">
               Island Chart &amp; Discoveries
             </h2>
           </div>
@@ -137,9 +156,9 @@ export const MapModal: React.FC<MapModalProps> = ({ engine, hud, onClose }) => {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-[360px_1fr] gap-6 items-start">
+        <div className="grid grid-cols-1 md:grid-cols-[350px_1fr] gap-5 sm:gap-6 items-start">
           <div className="flex justify-center">
-            <Minimap engine={engine} hud={hud} size={352} />
+            <Minimap engine={engine} hud={hud} size={mapSize} />
           </div>
 
           <div className="space-y-4">
@@ -237,18 +256,18 @@ export const PauseModal: React.FC<PauseModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-4">
-      <div className="w-full max-w-md bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-6 shadow-2xl">
-        <h2 className="text-2xl font-display font-bold text-[#fff6e5] mb-1">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/65 p-3 sm:p-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5e6cc]/20 rounded-2xl p-5 sm:p-6 shadow-2xl">
+        <h2 className="text-xl sm:text-2xl font-display font-bold text-[#fff6e5] mb-1">
           {hud.mode === 'multiplayer' ? 'Island Menu' : 'Game Paused'}
         </h2>
-        <p className="text-xs text-[#bfb29f] mb-5">
+        <p className="text-xs text-[#bfb29f] mb-4 sm:mb-5">
           Day {hud.dayNumber} · {hud.currentBiome} · Score{' '}
           <span className="font-mono-num text-[#f5b841]">{hud.score}</span>
         </p>
 
         {hud.mode === 'multiplayer' && hud.roomCode && (
-          <div className="mb-5 p-3.5 rounded-xl bg-[#111c24] border border-[#38bdf8]/30">
+          <div className="mb-4 sm:mb-5 p-3.5 rounded-xl bg-[#111c24] border border-[#38bdf8]/30">
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#7dd3fc]">
                 <Users className="w-4 h-4" />
@@ -270,30 +289,26 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           </div>
         )}
 
-        <div className="mb-5 text-xs text-[#c7baa6] space-y-1.5 border-y border-[#f5e6cc]/10 py-3.5">
-          <div className="flex justify-between">
+        <div className="mb-4 sm:mb-5 text-xs text-[#c7baa6] space-y-1.5 border-y border-[#f5e6cc]/10 py-3">
+          <div className="flex justify-between gap-2">
             <span>Move &amp; Dash</span>
-            <span className="font-mono-num text-[#f5efe6]">WASD / Shift</span>
+            <span className="font-mono-num text-[#f5efe6] text-right">Joystick / WASD + Shift</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>Gather &amp; Attack</span>
-            <span className="font-mono-num text-[#f5efe6]">Left Click / Space</span>
+            <span className="font-mono-num text-[#f5efe6] text-right">Action Btn / Click / Space</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>Open Chest / Harvest / Repair</span>
-            <span className="font-mono-num text-[#f5efe6]">E / Right Click</span>
+            <span className="font-mono-num text-[#f5efe6] text-right">Use Btn / E</span>
           </div>
-          <div className="flex justify-between">
+          <div className="flex justify-between gap-2">
             <span>Rest in Cabin / Sit by Bonfire</span>
-            <span className="font-mono-num text-[#f5efe6]">R</span>
+            <span className="font-mono-num text-[#f5efe6] text-right">Sit/Rest Btn / R</span>
           </div>
-          <div className="flex justify-between">
-            <span>Upgrade Nearby Building</span>
-            <span className="font-mono-num text-[#f5efe6]">U</span>
-          </div>
-          <div className="flex justify-between">
-            <span>Build / Craft / Eat / Map</span>
-            <span className="font-mono-num text-[#f5efe6]">1-6 / C / F / M</span>
+          <div className="flex justify-between gap-2">
+            <span>Build &amp; Place Structure</span>
+            <span className="font-mono-num text-[#f5efe6] text-right">Dock + Place / 1-6</span>
           </div>
         </div>
 
@@ -345,8 +360,8 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   onExitTitle,
 }) => {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-4">
-      <div className="w-full max-w-md bg-[#161310] border border-[#f5b841]/45 rounded-2xl p-6 text-center shadow-2xl">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-3 sm:p-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5b841]/45 rounded-2xl p-5 sm:p-6 text-center shadow-2xl">
         <div className="mx-auto w-12 h-12 rounded-xl bg-[#2d2312] border border-[#f5b841]/40 flex items-center justify-center mb-3">
           <Crown className="w-6 h-6 text-[#f5b841]" />
         </div>
@@ -426,8 +441,8 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
   onExitTitle,
 }) => {
   return (
-    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-4">
-      <div className="w-full max-w-md bg-[#161310] border border-[#fb7185]/40 rounded-2xl p-6 text-center shadow-2xl">
+    <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+      <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#fb7185]/40 rounded-2xl p-5 sm:p-6 text-center shadow-2xl">
         <div className="mx-auto w-12 h-12 rounded-xl bg-[#2f161b] border border-[#fb7185]/35 flex items-center justify-center mb-3">
           <Skull className="w-6 h-6 text-[#fb7185]" />
         </div>

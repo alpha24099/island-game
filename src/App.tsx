@@ -21,6 +21,50 @@ import {
 type ScreenState = 'TITLE_MENU' | 'PLAYING' | 'PAUSED' | 'VICTORY' | 'GAME_OVER';
 type ActiveDrawer = 'none' | 'craft' | 'map';
 
+function detectTouchDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia?.('(pointer: coarse)').matches ||
+    'ontouchstart' in window ||
+    navigator.maxTouchPoints > 0
+  );
+}
+
+function getFullscreenElement(): Element | null {
+  const doc = document as Document & { webkitFullscreenElement?: Element | null };
+  return doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+}
+
+async function enterFullscreenSafe(): Promise<void> {
+  try {
+    if (getFullscreenElement()) return;
+    const el = document.documentElement as HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    };
+    if (el.requestFullscreen) {
+      await el.requestFullscreen();
+    } else if (el.webkitRequestFullscreen) {
+      await el.webkitRequestFullscreen();
+    }
+  } catch {
+    // Fullscreen can be blocked by iframe policy or browser settings; fail silently
+  }
+}
+
+async function exitFullscreenSafe(): Promise<void> {
+  try {
+    if (!getFullscreenElement()) return;
+    const doc = document as Document & { webkitExitFullscreen?: () => Promise<void> | void };
+    if (doc.exitFullscreen) {
+      await doc.exitFullscreen();
+    } else if (doc.webkitExitFullscreen) {
+      await doc.webkitExitFullscreen();
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<SurvivalGameEngine | null>(null);
@@ -31,6 +75,8 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
   const [muted, setMuted] = useState(false);
   const [savedExists, setSavedExists] = useState(() => hasSoloSave());
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
+  const [showTouchControls, setShowTouchControls] = useState<boolean>(() => detectTouchDevice());
 
   const [initialRoomCode] = useState<string>(() => {
     try {
@@ -41,10 +87,11 @@ export default function App() {
     }
   });
 
-  // Track screen and drawer in refs so engine keyboard callbacks always see latest state
+  // Track screen and drawer in refs so engine & popstate listeners always see latest state
   const screenRef = useRef(screen);
   const drawerRef = useRef(drawer);
   const modeRef = useRef<'solo' | 'multiplayer'>('solo');
+  const backGuardPushedRef = useRef(false);
   screenRef.current = screen;
   drawerRef.current = drawer;
   if (hud) modeRef.current = hud.mode;
@@ -54,6 +101,74 @@ export default function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((item) => item.id !== toast.id));
     }, 4200);
+  }, []);
+
+  // Sync fullscreen state & force canvas resize whenever fullscreen toggles
+  useEffect(() => {
+    const syncFs = () => {
+      setIsFullscreen(Boolean(getFullscreenElement()));
+      window.setTimeout(() => engineRef.current?.handleResize(), 60);
+    };
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs as EventListener);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs as EventListener);
+    };
+  }, []);
+
+  // Push history guard when entering gameplay so Android Back button pauses/closes menus instead of exiting the app
+  useEffect(() => {
+    if (screen !== 'TITLE_MENU' && !backGuardPushedRef.current) {
+      try {
+        window.history.pushState({ tidebreakGuard: true }, '');
+        backGuardPushedRef.current = true;
+      } catch {
+        // ignore if restricted
+      }
+    } else if (screen === 'TITLE_MENU') {
+      backGuardPushedRef.current = false;
+    }
+  }, [screen]);
+
+  // Intercept Android hardware/gesture Back press while in-game
+  useEffect(() => {
+    const handlePopState = () => {
+      if (screenRef.current === 'TITLE_MENU') return;
+
+      // Immediately re-arm history guard so subsequent Back presses also stay inside the game
+      try {
+        window.history.pushState({ tidebreakGuard: true }, '');
+        backGuardPushedRef.current = true;
+      } catch {
+        // ignore
+      }
+
+      // 1. Close Craft / Map drawer first
+      if (drawerRef.current !== 'none') {
+        setDrawer('none');
+        if (modeRef.current === 'solo') engineRef.current?.setPaused(false);
+        return;
+      }
+
+      // 2. Cancel active Build Mode if placing a structure
+      if (engineRef.current?.hasActiveBuildMode()) {
+        engineRef.current.cancelBuildMode();
+        return;
+      }
+
+      // 3. Toggle Pause menu smoothly
+      if (screenRef.current === 'PLAYING') {
+        setScreen('PAUSED');
+        if (modeRef.current === 'solo') engineRef.current?.setPaused(true);
+      } else if (screenRef.current === 'PAUSED') {
+        setScreen('PLAYING');
+        engineRef.current?.setPaused(false);
+      }
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   // Mount isolated 60fps canvas engine once
@@ -136,15 +251,31 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleFullscreen = useCallback(() => {
+    if (getFullscreenElement()) {
+      void exitFullscreenSafe();
+    } else {
+      void enterFullscreenSafe();
+    }
+  }, []);
+
+  const handleToggleTouchControls = useCallback(() => {
+    setShowTouchControls((prev) => !prev);
+  }, []);
+
   const handleStartSolo = useCallback(
     async (name: string, color: string, continueSaved: boolean) => {
       soundEngine.unlock();
+      if (detectTouchDevice()) {
+        void enterFullscreenSafe();
+      }
       if (!continueSaved) {
         clearSoloSave();
       }
       setDrawer('none');
       setScreen('PLAYING');
       await engineRef.current?.startSolo(name, color, continueSaved);
+      engineRef.current?.handleResize();
       setSavedExists(hasSoloSave());
     },
     []
@@ -153,6 +284,9 @@ export default function App() {
   const handleStartMultiplayer = useCallback(
     (name: string, color: string, roomCode?: string) => {
       soundEngine.unlock();
+      if (detectTouchDevice()) {
+        void enterFullscreenSafe();
+      }
       setDrawer('none');
       engineRef.current?.startMultiplayer(name, color, roomCode);
     },
@@ -212,12 +346,20 @@ export default function App() {
     engineRef.current?.selectBuildKind(kind);
   }, []);
 
+  const handlePlaceBuild = useCallback(() => {
+    engineRef.current?.placeStructureNow();
+  }, []);
+
   const handleCraft = useCallback((id: CraftItemRecipe['id']) => {
     engineRef.current?.craftItem(id);
   }, []);
 
   const handleEatFood = useCallback(() => {
     engineRef.current?.eatFood();
+  }, []);
+
+  const handleInteract = useCallback(() => {
+    engineRef.current?.interactNearby();
   }, []);
 
   const handleUpgradeNearby = useCallback(() => {
@@ -244,6 +386,18 @@ export default function App() {
     engineRef.current?.sendQuickPing(text);
   }, []);
 
+  const handleTouchMove = useCallback((dx: number, dy: number) => {
+    engineRef.current?.setTouchMove(dx, dy);
+  }, []);
+
+  const handleTouchAttackHeld = useCallback((held: boolean) => {
+    engineRef.current?.setTouchAttackHeld(held);
+  }, []);
+
+  const handleTouchDash = useCallback(() => {
+    engineRef.current?.triggerTouchDash();
+  }, []);
+
   const handleContinueEndless = useCallback(() => {
     setScreen('PLAYING');
     engineRef.current?.continueEndlessAfterVictory();
@@ -254,12 +408,15 @@ export default function App() {
     engineRef.current?.respawnAtBase();
   }, []);
 
+  const hasModalOpen =
+    screen !== 'PLAYING' || drawer !== 'none';
+
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-[#0b1920]">
+    <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden bg-[#0b1920]">
       {/* Isolated 60fps Game Canvas Container */}
       <canvas
         ref={canvasRef}
-        className={`block w-full h-full ${
+        className={`block w-full h-full touch-none-game ${
           screen === 'TITLE_MENU' ? 'hidden' : 'block'
         }`}
       />
@@ -272,7 +429,9 @@ export default function App() {
           connectionStatus={hud?.connectionStatus ?? 'offline'}
           connectionError={hud?.connectionError ?? null}
           muted={muted}
+          isFullscreen={isFullscreen}
           onToggleMute={handleToggleMute}
+          onToggleFullscreen={handleToggleFullscreen}
           onStartSolo={handleStartSolo}
           onStartMultiplayer={handleStartMultiplayer}
         />
@@ -285,18 +444,28 @@ export default function App() {
           hud={hud}
           toasts={toasts}
           muted={muted}
+          isFullscreen={isFullscreen}
+          showTouchControls={showTouchControls}
+          hasModalOpen={hasModalOpen}
           onToggleMute={handleToggleMute}
+          onToggleFullscreen={handleToggleFullscreen}
+          onToggleTouchControls={handleToggleTouchControls}
           onOpenPause={handleOpenPause}
           onOpenMap={() => handleOpenDrawer(drawer === 'map' ? 'none' : 'map')}
           onOpenCraft={() => handleOpenDrawer(drawer === 'craft' ? 'none' : 'craft')}
           onSelectBuild={handleSelectBuild}
+          onPlaceBuild={handlePlaceBuild}
           onEatFood={handleEatFood}
+          onInteract={handleInteract}
           onUpgradeNearby={handleUpgradeNearby}
           onRepairNearby={handleRepairNearby}
           onToggleRestOrSit={handleToggleRestOrSit}
           onRoastFood={handleRoastFood}
           onSleepUntilDawn={handleSleepUntilDawn}
           onQuickPing={handleQuickPing}
+          onTouchMove={handleTouchMove}
+          onTouchAttackHeld={handleTouchAttackHeld}
+          onTouchDash={handleTouchDash}
         />
       )}
 

@@ -11,10 +11,16 @@
   body,
   #root {
     width: 100%;
+    height: 100dvh;
     height: 100%;
     margin: 0;
     padding: 0;
     overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
     font-family: var(--font-sans);
     background-color: #0b1920;
     color: #f5efe6;
@@ -29,6 +35,18 @@
 .font-mono-num {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+.touch-none-game {
+  touch-action: none;
+  overscroll-behavior: none;
+}
+
+.safe-hud {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-left: max(0.5rem, env(safe-area-inset-left));
+  padding-right: max(0.5rem, env(safe-area-inset-right));
 }
 
 @keyframes subtleFloat {

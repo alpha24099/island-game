@@ -99,6 +99,7 @@ export interface HudSnapshot {
   activity: PlayerActivity;
   activityTargetName: string | null;
   canSleepToDawn: boolean;
+  canInteractLabel: string | null;
   victoryAchieved: boolean;
   isDead: boolean;
   score: number;
@@ -237,6 +238,8 @@ export class SurvivalGameEngine {
   private cameraX = 1600;
   private cameraY = 2190;
   private cameraZoom = 1;
+  private viewportW = 1280;
+  private viewportH = 720;
   private shakeMag = 0;
   private hitstopTimer = 0;
   private particles: Particle[] = [];
@@ -244,8 +247,12 @@ export class SurvivalGameEngine {
   private projectiles: Projectile[] = [];
   private pings: PingEvent[] = [];
 
-  // Input state (held vs edge-triggered)
+  // Input state (held vs edge-triggered + mobile touch joystick & action controls)
   private heldKeys: Set<string> = new Set();
+  private touchMoveX = 0;
+  private touchMoveY = 0;
+  private touchAttackHeld = false;
+  private hasPointerAim = false;
   private mouseScreenX = 0;
   private mouseScreenY = 0;
   private mouseDown = false;
@@ -261,6 +268,7 @@ export class SurvivalGameEngine {
   private onMouseMoveBound: (e: MouseEvent) => void;
   private onMouseDownBound: (e: MouseEvent) => void;
   private onMouseUpBound: () => void;
+  private onTouchStartBound: (e: TouchEvent) => void;
   private onContextMenuBound: (e: MouseEvent) => void;
   private onResizeBound: () => void;
 
@@ -275,6 +283,7 @@ export class SurvivalGameEngine {
     this.onMouseMoveBound = this.handleMouseMove.bind(this);
     this.onMouseDownBound = this.handleMouseDown.bind(this);
     this.onMouseUpBound = this.handleMouseUp.bind(this);
+    this.onTouchStartBound = this.handleCanvasTouchStart.bind(this);
     this.onContextMenuBound = this.handleContextMenu.bind(this);
     this.onResizeBound = this.handleResize.bind(this);
 
@@ -287,9 +296,13 @@ export class SurvivalGameEngine {
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('blur', this.onBlurBound);
     window.addEventListener('resize', this.onResizeBound);
+    window.addEventListener('orientationchange', this.onResizeBound);
+    document.addEventListener('fullscreenchange', this.onResizeBound);
+    window.visualViewport?.addEventListener('resize', this.onResizeBound);
     this.canvas.addEventListener('mousemove', this.onMouseMoveBound);
     this.canvas.addEventListener('mousedown', this.onMouseDownBound);
     window.addEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.addEventListener('touchstart', this.onTouchStartBound, { passive: false });
     this.canvas.addEventListener('contextmenu', this.onContextMenuBound);
   }
 
@@ -300,21 +313,87 @@ export class SurvivalGameEngine {
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('blur', this.onBlurBound);
     window.removeEventListener('resize', this.onResizeBound);
+    window.removeEventListener('orientationchange', this.onResizeBound);
+    document.removeEventListener('fullscreenchange', this.onResizeBound);
+    window.visualViewport?.removeEventListener('resize', this.onResizeBound);
     this.canvas.removeEventListener('mousemove', this.onMouseMoveBound);
     this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
     window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.removeEventListener('touchstart', this.onTouchStartBound);
     this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
   }
 
-  private handleResize(): void {
+  private getBaseZoom(): number {
+    const minDim = Math.min(this.viewportW, this.viewportH);
+    if (minDim < 580) {
+      return Math.max(0.72, Math.min(0.92, minDim / 560));
+    }
+    return 1;
+  }
+
+  public handleResize(): void {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const vv = window.visualViewport;
+    const w = Math.max(240, Math.round(vv?.width ?? window.innerWidth));
+    const h = Math.max(240, Math.round(vv?.height ?? window.innerHeight));
+    this.viewportW = w;
+    this.viewportH = h;
     this.canvas.width = Math.floor(w * dpr);
     this.canvas.height = Math.floor(h * dpr);
     this.canvas.style.width = `${w}px`;
     this.canvas.style.height = `${h}px`;
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // Mobile Touch Controls API
+  public setTouchMove(dx: number, dy: number): void {
+    this.touchMoveX = Math.max(-1, Math.min(1, dx));
+    this.touchMoveY = Math.max(-1, Math.min(1, dy));
+    if (Math.hypot(this.touchMoveX, this.touchMoveY) > 0.15) {
+      soundEngine.unlock();
+      // When moving with joystick on mobile, preview build ghost ahead of player unless user tapped a spot
+      this.hasPointerAim = false;
+    }
+  }
+
+  public setTouchAttackHeld(held: boolean): void {
+    this.touchAttackHeld = held;
+    if (held && !this.paused && !this.isDead) {
+      soundEngine.unlock();
+      if (this.activity !== 'active') {
+        this.exitActivity();
+      }
+      if (this.buildModeKind) {
+        this.tryPlaceStructureAtCursor();
+      } else {
+        this.triggerSwing(true);
+      }
+    }
+  }
+
+  public triggerTouchDash(): void {
+    if (this.paused || this.isDead) return;
+    soundEngine.unlock();
+    if (this.activity !== 'active') {
+      this.exitActivity();
+    }
+    this.tryDash();
+  }
+
+  public placeStructureNow(): void {
+    if (this.paused || this.isDead || !this.buildModeKind) return;
+    soundEngine.unlock();
+    this.tryPlaceStructureAtCursor();
+  }
+
+  public hasActiveBuildMode(): boolean {
+    return this.buildModeKind !== null;
+  }
+
+  public cancelBuildMode(): void {
+    if (!this.buildModeKind) return;
+    this.buildModeKind = null;
+    this.pushHudSnapshot(true);
   }
 
   public getTerrainCanvas(): HTMLCanvasElement | null {
@@ -1205,12 +1284,37 @@ export class SurvivalGameEngine {
   private handleBlur(): void {
     this.heldKeys.clear();
     this.mouseDown = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
+    this.touchAttackHeld = false;
   }
 
   private handleMouseMove(e: MouseEvent): void {
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
     this.mouseScreenY = e.clientY - rect.top;
+    this.hasPointerAim = true;
+  }
+
+  private handleCanvasTouchStart(e: TouchEvent): void {
+    if (this.paused || this.isDead) return;
+    if (e.touches.length === 0) return;
+    e.preventDefault();
+    soundEngine.unlock();
+    const touch = e.changedTouches[0] || e.touches[0];
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouseScreenX = touch.clientX - rect.left;
+    this.mouseScreenY = touch.clientY - rect.top;
+    this.hasPointerAim = true;
+
+    if (this.buildModeKind) {
+      this.tryPlaceStructureAtCursor();
+    } else {
+      if (this.activity !== 'active') {
+        this.exitActivity();
+      }
+      this.triggerSwing(false);
+    }
   }
 
   private handleMouseDown(e: MouseEvent): void {
@@ -1219,6 +1323,7 @@ export class SurvivalGameEngine {
     const rect = this.canvas.getBoundingClientRect();
     this.mouseScreenX = e.clientX - rect.left;
     this.mouseScreenY = e.clientY - rect.top;
+    this.hasPointerAim = true;
 
     if (e.button === 2) {
       if (this.buildModeKind) {
@@ -1252,8 +1357,8 @@ export class SurvivalGameEngine {
   }
 
   private getCursorWorldPos(): { x: number; y: number } {
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportW;
+    const h = this.viewportH;
     const z = this.cameraZoom || 1;
     return {
       x: this.cameraX - w / (2 * z) + this.mouseScreenX / z,
@@ -1263,23 +1368,33 @@ export class SurvivalGameEngine {
 
   private getBuildGhostPos(): { x: number; y: number; valid: boolean } | null {
     if (!this.buildModeKind) return null;
-    const cursor = this.getCursorWorldPos();
-    // Clamp build placement within reasonable 220px reach of player
-    const dx = cursor.x - this.px;
-    const dy = cursor.y - this.py;
-    const dist = Math.hypot(dx, dy);
-    const maxReach = 220;
-    let gx = cursor.x;
-    let gy = cursor.y;
-    if (dist > maxReach) {
-      gx = this.px + (dx / dist) * maxReach;
-      gy = this.py + (dy / dist) * maxReach;
+    const recipe = STRUCTURE_RECIPES[this.buildModeKind];
+    let gx: number;
+    let gy: number;
+
+    if (!this.hasPointerAim) {
+      // Smart placement right in front of the survivor (ideal for Android touch & keyboard!)
+      const aheadDist = recipe.radius + 44;
+      gx = this.px + Math.cos(this.facing) * aheadDist;
+      gy = this.py + Math.sin(this.facing) * aheadDist;
+    } else {
+      const cursor = this.getCursorWorldPos();
+      const dx = cursor.x - this.px;
+      const dy = cursor.y - this.py;
+      const dist = Math.hypot(dx, dy);
+      const maxReach = 220;
+      gx = cursor.x;
+      gy = cursor.y;
+      if (dist > maxReach) {
+        gx = this.px + (dx / dist) * maxReach;
+        gy = this.py + (dy / dist) * maxReach;
+      }
     }
+
     // Snap cleanly to 24px grid for neat village layouts
     gx = Math.round(gx / 24) * 24;
     gy = Math.round(gy / 24) * 24;
 
-    const recipe = STRUCTURE_RECIPES[this.buildModeKind];
     let valid = isBuildableLand(gx, gy, this.seed) && canAfford(this.inventory, recipe.costs[0]);
     if (valid && Math.hypot(gx - this.px, gy - this.py) < recipe.radius + 14) {
       valid = false;
@@ -1552,9 +1667,11 @@ export class SurvivalGameEngine {
       return;
     }
 
-    // Hold-click continuous harvesting
+    // Hold-click or Hold-touch continuous harvesting & fighting
     if (this.mouseDown && !this.buildModeKind && this.swingCooldown <= 0) {
       this.triggerSwing(false);
+    } else if (this.touchAttackHeld && !this.buildModeKind && this.swingCooldown <= 0) {
+      this.triggerSwing(true);
     }
 
     this.swingTimer = Math.max(0, this.swingTimer - dt);
@@ -1564,7 +1681,7 @@ export class SurvivalGameEngine {
     this.shakeMag = Math.max(0, this.shakeMag - dt * 22);
     this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 2.4);
 
-    // 1. Player Movement (WASD / Arrow Keys)
+    // 1. Player Movement (Keyboard WASD/Arrows + Android Virtual Touch Joystick!)
     let ix = 0;
     let iy = 0;
     if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) iy -= 1;
@@ -1572,20 +1689,26 @@ export class SurvivalGameEngine {
     if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) ix -= 1;
     if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) ix += 1;
 
+    if (ix === 0 && iy === 0 && Math.hypot(this.touchMoveX, this.touchMoveY) > 0.08) {
+      ix = this.touchMoveX;
+      iy = this.touchMoveY;
+    }
+
     // Moving or clicking smoothly stands you up from bonfire or exits house
-    if ((ix !== 0 || iy !== 0) && this.activity !== 'active') {
+    if ((Math.abs(ix) > 0.12 || Math.abs(iy) > 0.12) && this.activity !== 'active') {
       this.exitActivity();
     }
 
     if (this.activity === 'active') {
-      if (ix !== 0 || iy !== 0) {
-        const len = Math.hypot(ix, iy);
-        ix /= len;
-        iy /= len;
+      const mag = Math.hypot(ix, iy);
+      if (mag > 0.01) {
+        const clampedMag = Math.min(1, mag);
+        ix = (ix / mag) * clampedMag;
+        iy = (iy / mag) * clampedMag;
         if (this.swingTimer <= 0) {
           this.facing = Math.atan2(iy, ix);
         }
-        this.walkCycle += dt * (this.dashTimer > 0 ? 2.4 : 1.15);
+        this.walkCycle += dt * (this.dashTimer > 0 ? 2.4 : 1.15) * clampedMag;
       }
 
       const elev = getIslandElevation(this.px, this.py, this.seed);
@@ -1663,16 +1786,17 @@ export class SurvivalGameEngine {
       }
     }
 
-    // Smooth camera follow + cozy zoom when resting in cabin or sitting behind bonfire!
-    const targetZoom = this.activity === 'active' ? 1 : 1.24;
+    // Smooth camera follow + responsive mobile baseZoom + cozy zoom when sitting/resting!
+    const baseZ = this.getBaseZoom();
+    const targetZoom = this.activity === 'active' ? baseZ : baseZ * 1.24;
     this.cameraZoom += (targetZoom - this.cameraZoom) * (1 - Math.exp(-5 * dt));
 
     const camLerp = 1 - Math.exp(-9 * dt);
     const camTargetY = this.activity === 'sitting_fire' ? this.py + 12 : this.py;
     this.cameraX += (this.px - this.cameraX) * camLerp;
     this.cameraY += (camTargetY - this.cameraY) * camLerp;
-    const halfW = window.innerWidth / (2 * this.cameraZoom);
-    const halfH = window.innerHeight / (2 * this.cameraZoom);
+    const halfW = this.viewportW / (2 * this.cameraZoom);
+    const halfH = this.viewportH / (2 * this.cameraZoom);
     this.cameraX = Math.max(halfW, Math.min(WORLD_SIZE - halfW, this.cameraX));
     this.cameraY = Math.max(halfH, Math.min(WORLD_SIZE - halfH, this.cameraY));
 
@@ -2117,8 +2241,8 @@ export class SurvivalGameEngine {
 
   private render(now: number): void {
     if (!this.terrainCanvas) return;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = this.viewportW;
+    const h = this.viewportH;
     const shakeX = this.shakeMag > 0.2 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
     const shakeY = this.shakeMag > 0.2 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
 
@@ -2478,10 +2602,27 @@ export class SurvivalGameEngine {
         this.activity === 'resting_house' &&
         (this.timeOfDay > 0.65 || this.timeOfDay < 0.25) &&
         !this.sleepingToDawn,
+      canInteractLabel: this.getQuickInteractLabel(),
       victoryAchieved: this.victoryAchieved,
       isDead: this.isDead,
       score,
       stats: { ...this.stats },
     });
+  }
+
+  private getQuickInteractLabel(): string | null {
+    for (const c of this.chests.values()) {
+      if (!c.opened && Math.hypot(c.x - this.px, c.y - this.py) < 82) {
+        return c.buried ? 'Dig' : 'Open';
+      }
+    }
+    for (const s of this.structures.values()) {
+      if (s.kind === 'farm' && s.readyFood && s.readyFood > 0 && Math.hypot(s.x - this.px, s.y - this.py) < 92) {
+        return 'Harvest';
+      }
+    }
+    const near = this.findNearestStructure(115);
+    if (near && near.hp < near.maxHp) return 'Repair';
+    return null;
   }
 }
