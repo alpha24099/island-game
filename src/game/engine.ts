@@ -1,0 +1,2487 @@
+import {
+  canAfford,
+  ClientMessage,
+  CRAFT_RECIPES,
+  CraftItemRecipe,
+  createStarterInventory,
+  deductCost,
+  EnemyEntity,
+  Inventory,
+  LANDMARKS,
+  LandmarkId,
+  PingEvent,
+  PlayerActivity,
+  PlayerGear,
+  RemotePlayerState,
+  ResourceKey,
+  ResourceNode,
+  ServerMessage,
+  STRUCTURE_RECIPES,
+  Structure,
+  StructureKind,
+  TreasureChest,
+  WeatherType,
+  WORLD_SIZE,
+} from '../shared/types.ts';
+import {
+  createEnemy,
+  generateIslandWorld,
+  getBiomeAt,
+  getIslandElevation,
+  getSpawnPoint,
+  isBuildableLand,
+  isWalkableLand,
+} from '../shared/worldGen.ts';
+import { soundEngine } from './audio.ts';
+import {
+  FloatingText,
+  getNightFactor,
+  Particle,
+  Projectile,
+  renderGameWorld,
+} from './renderer.ts';
+
+export type PlayMode = 'solo' | 'multiplayer';
+export type ConnectionStatus = 'offline' | 'connecting' | 'connected' | 'error';
+
+export interface ToastNotice {
+  id: string;
+  title: string;
+  detail?: string;
+  accent: string;
+}
+
+export interface NearbyStructureInfo {
+  id: string;
+  kind: StructureKind;
+  name: string;
+  level: 1 | 2 | 3;
+  hp: number;
+  maxHp: number;
+  readyFood: number;
+  upgradeCost: Partial<Record<ResourceKey, number>> | null;
+  canUpgrade: boolean;
+  needsRepair: boolean;
+}
+
+export interface HudSnapshot {
+  mode: PlayMode;
+  roomCode: string | null;
+  connectionStatus: ConnectionStatus;
+  connectionError: string | null;
+  playerName: string;
+  playerColor: string;
+  hp: number;
+  maxHp: number;
+  hunger: number;
+  maxHunger: number;
+  stamina: number;
+  maxStamina: number;
+  inventory: Inventory;
+  gear: PlayerGear;
+  dayNumber: number;
+  timeOfDay: number;
+  weather: WeatherType;
+  sheltered: boolean;
+  nearFire: boolean;
+  currentBiome: string;
+  discoveredLandmarks: LandmarkId[];
+  chestsOpened: number;
+  chestsTotal: number;
+  structuresCount: number;
+  highestHouseLevel: number;
+  beaconLevel: number;
+  buildModeKind: StructureKind | null;
+  nearbyStructure: NearbyStructureInfo | null;
+  onlinePlayers: Array<{ id: string; name: string; color: string; hp: number; maxHp: number }>;
+  playerX: number;
+  playerY: number;
+  activity: PlayerActivity;
+  activityTargetName: string | null;
+  canSleepToDawn: boolean;
+  victoryAchieved: boolean;
+  isDead: boolean;
+  score: number;
+  stats: {
+    resourcesGathered: number;
+    enemiesDefeated: number;
+    structuresBuilt: number;
+    treasuresFound: number;
+  };
+}
+
+interface SoloSaveData {
+  seed: number;
+  playerName: string;
+  playerColor: string;
+  x: number;
+  y: number;
+  hp: number;
+  hunger: number;
+  dayNumber: number;
+  timeOfDay: number;
+  inventory: Inventory;
+  gear: PlayerGear;
+  discoveredLandmarks: LandmarkId[];
+  structures: Structure[];
+  openedChestIds: string[];
+  stats: HudSnapshot['stats'];
+}
+
+const SOLO_SAVE_KEY = 'tidebreak_solo_save_v1';
+
+export function hasSoloSave(): boolean {
+  try {
+    return Boolean(localStorage.getItem(SOLO_SAVE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function clearSoloSave(): void {
+  try {
+    localStorage.removeItem(SOLO_SAVE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (snapshot: HudSnapshot) => void;
+  onToast: (toast: ToastNotice) => void;
+  onVictory: () => void;
+  onGameOver: () => void;
+  onTogglePause: () => void;
+  onToggleMap: () => void;
+  onToggleCraft: () => void;
+}
+
+export class SurvivalGameEngine {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private terrainCanvas: HTMLCanvasElement | null = null;
+  private callbacks: EngineCallbacks;
+
+  private rafId: number | null = null;
+  private lastFrameTime = 0;
+  private running = false;
+  private paused = false;
+
+  // World & networking
+  private mode: PlayMode = 'solo';
+  private seed = 202642;
+  private roomCode: string | null = null;
+  private ws: WebSocket | null = null;
+  private connectionStatus: ConnectionStatus = 'offline';
+  private connectionError: string | null = null;
+  private localPlayerId = 'local_player';
+
+  // World entities
+  private nodes: Map<string, ResourceNode> = new Map();
+  private chests: Map<string, TreasureChest> = new Map();
+  private structures: Map<string, Structure> = new Map();
+  private enemies: Map<string, EnemyEntity> = new Map();
+  private remotePlayers: Map<string, RemotePlayerState> = new Map();
+  private remoteDisplayPos: Map<string, { x: number; y: number; facing: number }> = new Map();
+  private nextLocalId = 1;
+
+  // Local player state
+  private playerName = 'Castaway';
+  private playerColor = '#f59e0b';
+  private px = 1600;
+  private py = 2190;
+  private pvx = 0;
+  private pvy = 0;
+  private facing = -Math.PI / 2;
+  private hp = 100;
+  private maxHp = 100;
+  private hunger = 100;
+  private maxHunger = 100;
+  private stamina = 100;
+  private maxStamina = 100;
+  private walkCycle = 0;
+  private swingTimer = 0;
+  private swingCooldown = 0;
+  private dashTimer = 0;
+  private dashCooldown = 0;
+  private invulnUntil = 0;
+  private hitFlashUntil = 0;
+  private inventory: Inventory = createStarterInventory();
+  private gear: PlayerGear = { toolTier: 1, hasLantern: false, hasBackpack: false };
+  private discoveredLandmarks: Set<LandmarkId> = new Set(['castaway_cove']);
+  private victoryDismissed = false;
+  private victoryAchieved = false;
+  private isDead = false;
+  private stats = {
+    resourcesGathered: 0,
+    enemiesDefeated: 0,
+    structuresBuilt: 0,
+    treasuresFound: 0,
+  };
+
+  // Time & weather
+  private dayNumber = 1;
+  private timeOfDay = 0.34;
+  private weather: WeatherType = 'clear';
+  private weatherTimer = 90;
+  private lightningAlpha = 0;
+  private dakatRaidTimer = 78;
+
+  // Realistic Rest / Bonfire Sitting activity state
+  private activity: PlayerActivity = 'active';
+  private activityTargetId: string | null = null;
+  private sleepingToDawn = false;
+  private fireCrackleTimer = 0;
+
+  // Camera & Juice
+  private cameraX = 1600;
+  private cameraY = 2190;
+  private cameraZoom = 1;
+  private shakeMag = 0;
+  private hitstopTimer = 0;
+  private particles: Particle[] = [];
+  private floatingTexts: FloatingText[] = [];
+  private projectiles: Projectile[] = [];
+  private pings: PingEvent[] = [];
+
+  // Input state (held vs edge-triggered)
+  private heldKeys: Set<string> = new Set();
+  private mouseScreenX = 0;
+  private mouseScreenY = 0;
+  private mouseDown = false;
+  private buildModeKind: StructureKind | null = null;
+  private lastNetSyncAt = 0;
+  private lastHudPushAt = 0;
+  private lastSaveAt = 0;
+
+  // Bound DOM listeners for clean teardown
+  private onKeyDownBound: (e: KeyboardEvent) => void;
+  private onKeyUpBound: (e: KeyboardEvent) => void;
+  private onBlurBound: () => void;
+  private onMouseMoveBound: (e: MouseEvent) => void;
+  private onMouseDownBound: (e: MouseEvent) => void;
+  private onMouseUpBound: () => void;
+  private onContextMenuBound: (e: MouseEvent) => void;
+  private onResizeBound: () => void;
+
+  constructor(canvas: HTMLCanvasElement, callbacks: EngineCallbacks) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext('2d')!;
+    this.callbacks = callbacks;
+
+    this.onKeyDownBound = this.handleKeyDown.bind(this);
+    this.onKeyUpBound = this.handleKeyUp.bind(this);
+    this.onBlurBound = this.handleBlur.bind(this);
+    this.onMouseMoveBound = this.handleMouseMove.bind(this);
+    this.onMouseDownBound = this.handleMouseDown.bind(this);
+    this.onMouseUpBound = this.handleMouseUp.bind(this);
+    this.onContextMenuBound = this.handleContextMenu.bind(this);
+    this.onResizeBound = this.handleResize.bind(this);
+
+    this.attachEvents();
+    this.handleResize();
+  }
+
+  private attachEvents(): void {
+    window.addEventListener('keydown', this.onKeyDownBound);
+    window.addEventListener('keyup', this.onKeyUpBound);
+    window.addEventListener('blur', this.onBlurBound);
+    window.addEventListener('resize', this.onResizeBound);
+    this.canvas.addEventListener('mousemove', this.onMouseMoveBound);
+    this.canvas.addEventListener('mousedown', this.onMouseDownBound);
+    window.addEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.addEventListener('contextmenu', this.onContextMenuBound);
+  }
+
+  public destroy(): void {
+    this.stop();
+    this.disconnectSocket();
+    window.removeEventListener('keydown', this.onKeyDownBound);
+    window.removeEventListener('keyup', this.onKeyUpBound);
+    window.removeEventListener('blur', this.onBlurBound);
+    window.removeEventListener('resize', this.onResizeBound);
+    this.canvas.removeEventListener('mousemove', this.onMouseMoveBound);
+    this.canvas.removeEventListener('mousedown', this.onMouseDownBound);
+    window.removeEventListener('mouseup', this.onMouseUpBound);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenuBound);
+  }
+
+  private handleResize(): void {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.canvas.width = Math.floor(w * dpr);
+    this.canvas.height = Math.floor(h * dpr);
+    this.canvas.style.width = `${w}px`;
+    this.canvas.style.height = `${h}px`;
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  public getTerrainCanvas(): HTMLCanvasElement | null {
+    return this.terrainCanvas;
+  }
+
+  public getMapEntities(): {
+    chests: TreasureChest[];
+    structures: Structure[];
+    remotePlayers: RemotePlayerState[];
+    enemies: EnemyEntity[];
+  } {
+    return {
+      chests: Array.from(this.chests.values()),
+      structures: Array.from(this.structures.values()),
+      remotePlayers: Array.from(this.remotePlayers.values()),
+      enemies: Array.from(this.enemies.values()),
+    };
+  }
+
+  public async startSolo(
+    playerName: string,
+    playerColor: string,
+    continueSaved = false
+  ): Promise<void> {
+    this.disconnectSocket();
+    this.mode = 'solo';
+    this.roomCode = null;
+    this.connectionStatus = 'offline';
+    this.connectionError = null;
+    this.localPlayerId = 'local_player';
+    this.playerName = playerName.trim() || 'Castaway';
+    this.playerColor = playerColor;
+    this.resetTransientState();
+
+    let saved: SoloSaveData | null = null;
+    if (continueSaved) {
+      try {
+        const raw = localStorage.getItem(SOLO_SAVE_KEY);
+        if (raw) saved = JSON.parse(raw) as SoloSaveData;
+      } catch {
+        saved = null;
+      }
+    }
+
+    const seed = saved?.seed ?? (Math.floor(Math.random() * 899999) + 100000);
+    this.seed = seed;
+    const generated = generateIslandWorld(seed);
+    this.nodes = new Map(generated.nodes.map((n) => [n.id, n]));
+    this.chests = new Map(generated.chests.map((c) => [c.id, c]));
+    this.enemies = new Map(generated.enemies.map((e) => [e.id, e]));
+    this.structures = new Map();
+
+    const { buildTerrainCanvas } = await import('./terrainCache.ts');
+    this.terrainCanvas = buildTerrainCanvas(seed);
+
+    if (saved) {
+      this.px = saved.x;
+      this.py = saved.y;
+      this.hp = Math.max(25, saved.hp);
+      this.hunger = Math.max(25, saved.hunger);
+      this.dayNumber = saved.dayNumber;
+      this.timeOfDay = saved.timeOfDay;
+      this.inventory = { ...createStarterInventory(), ...saved.inventory };
+      this.gear = { ...saved.gear };
+      this.discoveredLandmarks = new Set(saved.discoveredLandmarks);
+      this.stats = { ...saved.stats };
+      for (const s of saved.structures) {
+        this.structures.set(s.id, s);
+      }
+      for (const cid of saved.openedChestIds) {
+        const ch = this.chests.get(cid);
+        if (ch) ch.opened = true;
+      }
+      this.pushToast('Island Loaded', `Resumed Day ${this.dayNumber} on your island.`, '#f5b841');
+    } else {
+      const sp = getSpawnPoint();
+      this.px = sp.x;
+      this.py = sp.y;
+      this.hp = 100;
+      this.hunger = 100;
+      this.dayNumber = 1;
+      this.timeOfDay = 0.34;
+      this.inventory = createStarterInventory();
+      this.gear = { toolTier: 1, hasLantern: false, hasBackpack: false };
+      this.discoveredLandmarks = new Set(['castaway_cove']);
+      this.stats = {
+        resourcesGathered: 0,
+        enemiesDefeated: 0,
+        structuresBuilt: 0,
+        treasuresFound: 0,
+      };
+      this.pushToast(
+        'Stranded at Castaway Cove',
+        'Gather wood & stone, build a campfire & cabin, and uncover 3 Ancient Relics!',
+        '#f5b841'
+      );
+    }
+
+    this.cameraX = this.px;
+    this.cameraY = this.py;
+    this.recomputeMaxStats();
+    this.startLoop();
+    this.pushHudSnapshot(true);
+  }
+
+  public startMultiplayer(
+    playerName: string,
+    playerColor: string,
+    requestedRoomCode?: string
+  ): void {
+    this.disconnectSocket();
+    this.mode = 'multiplayer';
+    this.playerName = playerName.trim() || 'Castaway';
+    this.playerColor = playerColor;
+    this.connectionStatus = 'connecting';
+    this.connectionError = null;
+    this.resetTransientState();
+    this.inventory = createStarterInventory();
+    this.gear = { toolTier: 1, hasLantern: false, hasBackpack: false };
+    this.discoveredLandmarks = new Set(['castaway_cove']);
+    this.stats = {
+      resourcesGathered: 0,
+      enemiesDefeated: 0,
+      structuresBuilt: 0,
+      treasuresFound: 0,
+    };
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    const ws = new WebSocket(wsUrl);
+    this.ws = ws;
+
+    ws.onopen = () => {
+      const joinMsg: ClientMessage = {
+        type: 'join',
+        roomCode: requestedRoomCode?.trim().toUpperCase() || undefined,
+        playerName: this.playerName,
+        color: this.playerColor,
+      };
+      ws.send(JSON.stringify(joinMsg));
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(event.data) as ServerMessage;
+        this.handleServerMessage(msg);
+      } catch {
+        // ignore malformed packets
+      }
+    };
+
+    ws.onerror = () => {
+      this.connectionStatus = 'error';
+      this.connectionError = 'Could not reach multiplayer server. Try Solo mode or retry.';
+      this.pushHudSnapshot(true);
+    };
+
+    ws.onclose = () => {
+      if (this.mode === 'multiplayer' && this.connectionStatus === 'connected') {
+        this.connectionStatus = 'error';
+        this.connectionError = 'Disconnected from island room.';
+        this.pushHudSnapshot(true);
+      }
+    };
+
+    this.pushHudSnapshot(true);
+  }
+
+  private async handleServerMessage(msg: ServerMessage): Promise<void> {
+    switch (msg.type) {
+      case 'welcome': {
+        this.localPlayerId = msg.playerId;
+        this.roomCode = msg.roomCode;
+        this.seed = msg.seed;
+        this.dayNumber = msg.dayNumber;
+        this.timeOfDay = msg.timeOfDay;
+        this.weather = msg.weather;
+        this.connectionStatus = 'connected';
+        this.connectionError = null;
+
+        this.nodes = new Map(msg.nodes.map((n) => [n.id, n]));
+        this.chests = new Map(msg.chests.map((c) => [c.id, c]));
+        this.structures = new Map(msg.structures.map((s) => [s.id, s]));
+        this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
+        this.remotePlayers = new Map(msg.players.map((p) => [p.id, p]));
+
+        const me = this.remotePlayers.get(this.localPlayerId);
+        const sp = getSpawnPoint();
+        this.px = me?.x ?? sp.x;
+        this.py = me?.y ?? sp.y;
+        this.cameraX = this.px;
+        this.cameraY = this.py;
+        this.hp = 100;
+        this.hunger = 100;
+
+        const { buildTerrainCanvas } = await import('./terrainCache.ts');
+        this.terrainCanvas = buildTerrainCanvas(msg.seed);
+
+        this.recomputeMaxStats();
+        this.startLoop();
+        this.pushToast(
+          `Joined Island Room ${msg.roomCode}`,
+          'Share this Room Code so friends can join your island in real time!',
+          '#38bdf8'
+        );
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'players_sync': {
+        this.dayNumber = msg.dayNumber;
+        this.timeOfDay = msg.timeOfDay;
+        this.weather = msg.weather;
+        this.remotePlayers = new Map(msg.players.map((p) => [p.id, p]));
+        this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
+        break;
+      }
+      case 'player_joined': {
+        this.remotePlayers.set(msg.player.id, msg.player);
+        this.pushToast(`${msg.player.name} washed ashore!`, 'A friend joined your survival island.', msg.player.color);
+        soundEngine.playPing();
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'player_left': {
+        const gone = this.remotePlayers.get(msg.playerId);
+        this.remotePlayers.delete(msg.playerId);
+        this.remoteDisplayPos.delete(msg.playerId);
+        if (gone) {
+          this.pushToast(`${gone.name} left the island`, undefined, '#94a3b8');
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'node_updated': {
+        this.nodes.set(msg.node.id, msg.node);
+        if (msg.harvesterId === this.localPlayerId && msg.yieldResource && msg.yieldAmount) {
+          this.grantResource(msg.yieldResource, msg.yieldAmount, msg.node.x, msg.node.y);
+          if (msg.secondaryResource && msg.secondaryAmount) {
+            this.grantResource(msg.secondaryResource, msg.secondaryAmount, msg.node.x, msg.node.y - 16);
+          }
+          this.stats.resourcesGathered += msg.yieldAmount + (msg.secondaryAmount ?? 0);
+          this.spawnBurst(msg.node.x, msg.node.y, '#d9a441', 12);
+          this.pushHudSnapshot(true);
+        }
+        break;
+      }
+      case 'chest_opened': {
+        this.chests.set(msg.chest.id, msg.chest);
+        this.spawnBurst(msg.chest.x, msg.chest.y, '#fde047', 24);
+        soundEngine.playTreasure();
+        if (msg.openerId === this.localPlayerId) {
+          this.applyChestReward(msg.chest);
+        } else {
+          // Friends share Ancient Relics & get a celebration bonus!
+          if (msg.chest.hasRelic) {
+            this.inventory.relics += 1;
+            this.checkVictory();
+          }
+          this.pushToast(
+            `${msg.openerName} uncovered treasure!`,
+            msg.chest.hasRelic ? 'Your team gained an Ancient Island Relic!' : `+${msg.chest.goldAmount} Gold found`,
+            '#f5be3b'
+          );
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'structure_placed': {
+        if (!this.structures.has(msg.structure.id)) {
+          this.structures.set(msg.structure.id, msg.structure);
+          this.spawnBurst(msg.structure.x, msg.structure.y, '#fde68a', 14);
+          this.recomputeMaxStats();
+          this.checkVictory();
+          this.pushHudSnapshot(true);
+        }
+        break;
+      }
+      case 'structure_updated': {
+        this.structures.set(msg.structure.id, msg.structure);
+        this.recomputeMaxStats();
+        this.checkVictory();
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'structure_removed': {
+        this.structures.delete(msg.structureId);
+        this.recomputeMaxStats();
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'farm_harvested': {
+        if (msg.harvesterId === this.localPlayerId) {
+          this.grantResource('food', msg.amount, this.px, this.py - 18);
+          soundEngine.playEat();
+          this.pushHudSnapshot(true);
+        }
+        break;
+      }
+      case 'enemy_killed': {
+        this.enemies.delete(msg.enemyId);
+        this.spawnBurst(msg.x, msg.y, '#fb7185', 16);
+        if (msg.killerId === this.localPlayerId) {
+          this.stats.enemiesDefeated += 1;
+          let offset = 0;
+          for (const [k, v] of Object.entries(msg.loot)) {
+            if (!v) continue;
+            this.grantResource(k as ResourceKey, v, msg.x, msg.y - offset);
+            offset += 16;
+          }
+          this.pushHudSnapshot(true);
+        }
+        break;
+      }
+      case 'turret_shot': {
+        this.projectiles.push({
+          fromX: msg.fromX,
+          fromY: msg.fromY,
+          toX: msg.toX,
+          toY: msg.toY,
+          progress: 0,
+          color: msg.level === 3 ? '#c084fc' : msg.level === 2 ? '#38bdf8' : '#fde047',
+        });
+        soundEngine.playArrow();
+        break;
+      }
+      case 'ping': {
+        this.pings.push(msg.ping);
+        soundEngine.playPing();
+        break;
+      }
+      case 'error': {
+        this.connectionError = msg.message;
+        this.pushHudSnapshot(true);
+        break;
+      }
+    }
+  }
+
+  private sendWs(msg: ClientMessage): void {
+    if (this.mode === 'multiplayer' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(msg));
+    }
+  }
+
+  private disconnectSocket(): void {
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  private resetTransientState(): void {
+    this.paused = false;
+    this.isDead = false;
+    this.victoryAchieved = false;
+    this.victoryDismissed = false;
+    this.buildModeKind = null;
+    this.particles = [];
+    this.floatingTexts = [];
+    this.projectiles = [];
+    this.pings = [];
+    this.heldKeys.clear();
+    this.mouseDown = false;
+    this.remotePlayers.clear();
+    this.remoteDisplayPos.clear();
+    this.shakeMag = 0;
+    this.hitstopTimer = 0;
+    this.stamina = 100;
+    this.activity = 'active';
+    this.activityTargetId = null;
+    this.sleepingToDawn = false;
+    this.cameraZoom = 1;
+    this.dakatRaidTimer = 78;
+  }
+
+  public stop(): void {
+    this.running = false;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  public leaveSession(): void {
+    if (this.mode === 'solo' && !this.isDead) {
+      this.saveSoloProgress();
+    }
+    this.stop();
+    this.disconnectSocket();
+    this.connectionStatus = 'offline';
+    this.connectionError = null;
+    this.roomCode = null;
+    this.resetTransientState();
+    this.pushHudSnapshot(true);
+  }
+
+  private startLoop(): void {
+    this.stop();
+    this.handleResize();
+    this.running = true;
+    this.lastFrameTime = performance.now();
+    const tick = (now: number) => {
+      if (!this.running) return;
+      const rawDt = (now - this.lastFrameTime) / 1000;
+      this.lastFrameTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+      if (!this.paused && !this.isDead) {
+        this.update(dt, now);
+      }
+      this.render(now);
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  public setPaused(p: boolean): void {
+    this.paused = p;
+    if (p) {
+      this.heldKeys.clear();
+      this.mouseDown = false;
+    }
+  }
+
+  public selectBuildKind(kind: StructureKind | null): void {
+    this.buildModeKind = this.buildModeKind === kind ? null : kind;
+    this.pushHudSnapshot(true);
+  }
+
+  public eatFood(): void {
+    if (this.isDead || this.paused) return;
+    if (this.inventory.food <= 0) {
+      this.pushToast('No Food Left', 'Pick berries or chop coconut palms for food!', '#fb7185');
+      return;
+    }
+    if (this.hp >= this.maxHp && this.hunger >= this.maxHunger) {
+      this.addFloatingText(this.px, this.py - 28, 'Already Full', '#cbd5e1');
+      return;
+    }
+    this.inventory.food -= 1;
+    this.hp = Math.min(this.maxHp, this.hp + 22);
+    this.hunger = Math.min(this.maxHunger, this.hunger + 30);
+    soundEngine.playEat();
+    this.spawnBurst(this.px, this.py - 10, '#34d399', 10);
+    this.addFloatingText(this.px, this.py - 30, '+22 HP · +30 Food', '#4ade80');
+    this.pushHudSnapshot(true);
+  }
+
+  public craftItem(recipeId: CraftItemRecipe['id']): void {
+    const recipe = CRAFT_RECIPES.find((r) => r.id === recipeId);
+    if (!recipe) return;
+
+    if (recipe.id === 'tool_iron' && this.gear.toolTier >= 2) return;
+    if (recipe.id === 'tool_rune' && (this.gear.toolTier >= 3 || this.gear.toolTier < 2)) return;
+    if (recipe.id === 'lantern' && this.gear.hasLantern) return;
+    if (recipe.id === 'backpack' && this.gear.hasBackpack) return;
+
+    if (!canAfford(this.inventory, recipe.cost)) {
+      this.pushToast('Not Enough Resources', `Gather more materials to craft ${recipe.name}.`, '#fb7185');
+      return;
+    }
+
+    this.inventory = deductCost(this.inventory, recipe.cost);
+
+    if (recipe.id === 'tool_iron') {
+      this.gear.toolTier = 2;
+      this.pushToast('Crafted Iron Hatchet & Spear', '2x harvest speed & stronger combat strikes!', '#38bdf8');
+    } else if (recipe.id === 'tool_rune') {
+      this.gear.toolTier = 3;
+      this.pushToast('Forged Rune Blade', '3x harvest speed & golden cleave waves!', '#c084fc');
+    } else if (recipe.id === 'lantern') {
+      this.gear.hasLantern = true;
+      this.pushToast('Equipped Explorer Lantern', 'Bright personal aura through dark nights!', '#fde047');
+    } else if (recipe.id === 'backpack') {
+      this.gear.hasBackpack = true;
+      this.recomputeMaxStats();
+      this.pushToast('Equipped Voyager Pack', '+40 Max Stamina & +20% sprint speed!', '#34d399');
+    } else if (recipe.id === 'feast') {
+      this.hp = Math.min(this.maxHp, this.hp + 65);
+      this.hunger = Math.min(this.maxHunger, this.hunger + 65);
+      this.addFloatingText(this.px, this.py - 32, 'FEAST! +65 HP', '#4ade80', 1.15);
+    }
+
+    soundEngine.playUpgrade();
+    this.spawnBurst(this.px, this.py - 8, '#f5be3b', 16);
+    this.pushHudSnapshot(true);
+  }
+
+  public sendQuickPing(text: string): void {
+    const clean = text.trim().slice(0, 48);
+    if (!clean) return;
+    const ping: PingEvent = {
+      id: `ping_${Date.now()}`,
+      playerId: this.localPlayerId,
+      playerName: this.playerName,
+      color: this.playerColor,
+      text: clean,
+      x: this.px,
+      y: this.py,
+      createdAt: Date.now(),
+    };
+    this.pings.push(ping);
+    soundEngine.playPing();
+    if (this.mode === 'multiplayer') {
+      this.sendWs({ type: 'ping', text: clean, x: this.px, y: this.py });
+    }
+  }
+
+  public upgradeNearbyStructure(targetId?: string): void {
+    const s = targetId ? this.structures.get(targetId) : this.findNearestStructure(105);
+    if (!s || s.level === 3) return;
+
+    const recipe = STRUCTURE_RECIPES[s.kind];
+    const nextIdx: 1 | 2 = s.level === 1 ? 1 : 2;
+    const cost = recipe.costs[nextIdx];
+    if (!canAfford(this.inventory, cost)) {
+      this.pushToast('Need More Materials', 'Gather resources to upgrade this structure.', '#fb7185');
+      return;
+    }
+
+    this.inventory = deductCost(this.inventory, cost);
+    soundEngine.playUpgrade();
+    this.spawnBurst(s.x, s.y - 10, '#fde047', 20);
+
+    const nextLv: 2 | 3 = s.level === 1 ? 2 : 3;
+    if (this.mode === 'multiplayer') {
+      this.sendWs({ type: 'upgrade_structure', structureId: s.id });
+    } else {
+      s.level = nextLv;
+      s.maxHp = recipe.maxHpByLevel[nextIdx];
+      s.hp = s.maxHp;
+      this.recomputeMaxStats();
+      this.checkVictory();
+    }
+
+    const nextName = recipe.levelNames[nextIdx];
+    this.addFloatingText(s.x, s.y - 38, `Upgraded to ${nextName}!`, '#fde047', 1.15);
+    this.pushHudSnapshot(true);
+  }
+
+  public repairNearbyStructure(targetId?: string): void {
+    const s = targetId ? this.structures.get(targetId) : this.findNearestStructure(105);
+    if (!s || s.hp >= s.maxHp) return;
+    if (this.inventory.wood < 2) {
+      this.pushToast('Need 2 Wood', 'Chop trees to repair damaged base structures.', '#fb7185');
+      return;
+    }
+    this.inventory.wood -= 2;
+    soundEngine.playBuild();
+    this.spawnBurst(s.x, s.y, '#34d399', 10);
+    if (this.mode === 'multiplayer') {
+      this.sendWs({ type: 'repair_structure', structureId: s.id });
+    } else {
+      s.hp = s.maxHp;
+    }
+    this.addFloatingText(s.x, s.y - 30, 'Repaired!', '#4ade80');
+    this.pushHudSnapshot(true);
+  }
+
+  public interactNearby(): void {
+    if (this.isDead || this.paused) return;
+
+    // 1. Priority: Open nearest Treasure Chest
+    let nearestChest: TreasureChest | null = null;
+    let bestChestDist = 78;
+    for (const c of this.chests.values()) {
+      if (c.opened) continue;
+      const d = Math.hypot(c.x - this.px, c.y - this.py);
+      if (d < bestChestDist) {
+        bestChestDist = d;
+        nearestChest = c;
+      }
+    }
+    if (nearestChest) {
+      if (this.mode === 'multiplayer') {
+        this.sendWs({ type: 'open_chest', chestId: nearestChest.id });
+      } else {
+        nearestChest.opened = true;
+        nearestChest.openedBy = this.playerName;
+        this.applyChestReward(nearestChest);
+        this.spawnBurst(nearestChest.x, nearestChest.y, '#fde047', 26);
+        soundEngine.playTreasure();
+        this.pushHudSnapshot(true);
+      }
+      return;
+    }
+
+    // 2. Harvest ripe Berry Farm
+    for (const s of this.structures.values()) {
+      if (s.kind === 'farm' && s.readyFood && s.readyFood > 0) {
+        if (Math.hypot(s.x - this.px, s.y - this.py) < 88) {
+          if (this.mode === 'multiplayer') {
+            this.sendWs({ type: 'harvest_farm', structureId: s.id });
+          } else {
+            const amt = s.readyFood;
+            s.readyFood = 0;
+            s.lastActionAt = Date.now();
+            this.grantResource('food', amt, s.x, s.y - 16);
+            soundEngine.playEat();
+            this.pushHudSnapshot(true);
+          }
+          return;
+        }
+      }
+    }
+
+    // 3. Repair or Upgrade nearby structure
+    const nearStruct = this.findNearestStructure(105);
+    if (nearStruct) {
+      if (nearStruct.hp < nearStruct.maxHp) {
+        this.repairNearbyStructure(nearStruct.id);
+      } else if (nearStruct.level < 3) {
+        this.upgradeNearbyStructure(nearStruct.id);
+      }
+    }
+  }
+
+  public toggleRestOrSit(targetId?: string): void {
+    if (this.isDead || this.paused) return;
+    if (this.activity !== 'active') {
+      this.exitActivity();
+      return;
+    }
+
+    const candidate = targetId
+      ? this.structures.get(targetId) ?? null
+      : this.findNearestStructure(125);
+    if (!candidate || (candidate.kind !== 'house' && candidate.kind !== 'campfire')) {
+      this.pushToast(
+        'Build a Cabin or Campfire First',
+        'Walk near your created House to rest or near a Campfire to sit behind the flames.',
+        '#f5b841'
+      );
+      return;
+    }
+
+    this.buildModeKind = null;
+    this.pvx = 0;
+    this.pvy = 0;
+    this.activityTargetId = candidate.id;
+
+    if (candidate.kind === 'campfire') {
+      // Position player neatly behind the bonfire on the handcrafted sitting log, facing the flames!
+      this.px = candidate.x;
+      this.py = candidate.y - 26;
+      this.facing = Math.PI / 2;
+      this.activity = 'sitting_fire';
+      this.sleepingToDawn = false;
+      this.fireCrackleTimer = 0.25;
+      soundEngine.playFireCrackle();
+      this.spawnBurst(candidate.x, candidate.y - 6, '#fde047', 10);
+      this.pushToast(
+        'Sitting Behind the Bonfire',
+        'Warming up by the flames · Recovering HP & Stamina · Move or press R to stand up.',
+        '#fb923c'
+      );
+    } else {
+      // Step inside your created house to rest!
+      this.px = candidate.x;
+      this.py = candidate.y;
+      this.facing = Math.PI / 2;
+      this.activity = 'resting_house';
+      const isDuskOrNight = this.timeOfDay > 0.68 || this.timeOfDay < 0.25;
+      this.sleepingToDawn = this.mode === 'solo' && isDuskOrNight;
+      soundEngine.playRestChime();
+      this.pushToast(
+        this.sleepingToDawn ? 'Sleeping Until Morning...' : 'Resting Inside Your Cabin',
+        this.sleepingToDawn
+          ? 'Fast-forwarding safely through the night inside your shelter.'
+          : 'Safe from Dakats & storms · Rapidly restoring HP · Press R or move to step outside.',
+        '#f5b841'
+      );
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  public exitActivity(): void {
+    if (this.activity === 'active') return;
+    if (this.activity === 'resting_house' && this.activityTargetId) {
+      const house = this.structures.get(this.activityTargetId);
+      if (house) {
+        this.px = house.x;
+        this.py = house.y + house.radius + 16;
+      }
+    }
+    this.activity = 'active';
+    this.activityTargetId = null;
+    this.sleepingToDawn = false;
+    this.pushHudSnapshot(true);
+  }
+
+  public sleepUntilDawn(): void {
+    if (this.activity !== 'resting_house' || this.mode !== 'solo') return;
+    this.sleepingToDawn = true;
+    soundEngine.playRestChime();
+    this.pushToast('Sleeping Until Sunrise...', 'Passing the night peacefully in your cabin.', '#a78bfa');
+    this.pushHudSnapshot(true);
+  }
+
+  public roastFoodAtBonfire(): void {
+    if (this.activity !== 'sitting_fire') return;
+    if (this.inventory.food <= 0) {
+      this.pushToast('No Food to Roast', 'Gather berries or coconuts to roast over the fire.', '#fb7185');
+      return;
+    }
+    this.inventory.food -= 1;
+    this.hp = Math.min(this.maxHp, this.hp + 38);
+    this.hunger = Math.min(this.maxHunger, this.hunger + 45);
+    soundEngine.playEat();
+    soundEngine.playFireCrackle();
+    this.spawnBurst(this.px, this.py + 22, '#fde047', 14);
+    this.addFloatingText(this.px, this.py - 28, 'Roasted! +38 HP · +45 Food', '#fde047', 1.1);
+    this.pushHudSnapshot(true);
+  }
+
+  public continueEndlessAfterVictory(): void {
+    this.victoryDismissed = true;
+    this.paused = false;
+    this.pushHudSnapshot(true);
+  }
+
+  public respawnAtBase(): void {
+    this.isDead = false;
+    this.paused = false;
+    this.activity = 'active';
+    this.activityTargetId = null;
+    this.sleepingToDawn = false;
+    // Respawn at highest-level house if one exists, else Castaway Cove
+    let respawnX = getSpawnPoint().x;
+    let respawnY = getSpawnPoint().y;
+    let bestHouseLevel = 0;
+    for (const s of this.structures.values()) {
+      if (s.kind === 'house' && s.level >= bestHouseLevel) {
+        bestHouseLevel = s.level;
+        respawnX = s.x;
+        respawnY = s.y + 62;
+      }
+    }
+    this.px = respawnX;
+    this.py = respawnY;
+    this.cameraX = respawnX;
+    this.cameraY = respawnY;
+    this.hp = this.maxHp;
+    this.hunger = 80;
+    this.stamina = this.maxStamina;
+    this.invulnUntil = Date.now() + 2500;
+    this.pushToast(
+      bestHouseLevel > 0 ? 'Respawned at Your Cabin' : 'Washed Back to Castaway Cove',
+      'Your structures and gear remain intact.',
+      '#34d399'
+    );
+    this.pushHudSnapshot(true);
+  }
+
+  private applyChestReward(chest: TreasureChest): void {
+    this.inventory.gold += chest.goldAmount;
+    this.inventory[chest.bonusResource] += chest.bonusAmount;
+    this.stats.treasuresFound += 1;
+    this.addFloatingText(chest.x, chest.y - 24, `+${chest.goldAmount} Gold`, '#fde047', 1.2);
+    this.addFloatingText(
+      chest.x,
+      chest.y - 44,
+      `+${chest.bonusAmount} ${chest.bonusResource.toUpperCase()}`,
+      '#38bdf8',
+      1.05
+    );
+    if (chest.hasRelic) {
+      this.inventory.relics += 1;
+      this.pushToast(
+        `Ancient Relic Found! (${this.inventory.relics}/3)`,
+        'Collect 3 Relics & build a Sun Beacon to achieve Island Mastery!',
+        '#f5be3b'
+      );
+      this.checkVictory();
+    } else {
+      this.pushToast(
+        'Hidden Treasure Uncovered!',
+        `Found ${chest.goldAmount} Gold and ${chest.bonusAmount} ${chest.bonusResource}.`,
+        '#f5be3b'
+      );
+    }
+  }
+
+  private checkVictory(): void {
+    if (this.victoryAchieved) return;
+    let maxBeacon = 0;
+    for (const s of this.structures.values()) {
+      if (s.kind === 'beacon' && s.level > maxBeacon) {
+        maxBeacon = s.level;
+      }
+    }
+    if (maxBeacon >= 3 || (maxBeacon >= 1 && this.inventory.relics >= 3)) {
+      this.victoryAchieved = true;
+      soundEngine.playTreasure();
+      if (!this.victoryDismissed) {
+        this.callbacks.onVictory();
+      }
+    }
+  }
+
+  private recomputeMaxStats(): void {
+    let bestHouse = 0;
+    for (const s of this.structures.values()) {
+      if (s.kind === 'house' && s.level > bestHouse) {
+        bestHouse = s.level;
+      }
+    }
+    const houseBonus = bestHouse === 3 ? 80 : bestHouse === 2 ? 45 : bestHouse === 1 ? 20 : 0;
+    this.maxHp = 100 + houseBonus;
+    this.hp = Math.min(this.maxHp, this.hp);
+    this.maxStamina = this.gear.hasBackpack ? 140 : 100;
+    this.stamina = Math.min(this.maxStamina, this.stamina);
+  }
+
+  private handleKeyDown(e: KeyboardEvent): void {
+    // Do not steal keys when typing in inputs (Title screen / room join / chat)
+    const target = e.target as HTMLElement | null;
+    if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+      return;
+    }
+
+    const code = e.code;
+    soundEngine.unlock();
+
+    if (code === 'Escape') {
+      if (this.buildModeKind) {
+        this.buildModeKind = null;
+        this.pushHudSnapshot(true);
+      } else {
+        this.callbacks.onTogglePause();
+      }
+      return;
+    }
+
+    if (this.paused || this.isDead) return;
+
+    this.heldKeys.add(code);
+
+    if (code === 'Space') {
+      e.preventDefault();
+      if (this.buildModeKind) {
+        this.tryPlaceStructureAtCursor();
+      } else {
+        this.triggerSwing(true);
+      }
+    } else if (code === 'KeyE') {
+      this.interactNearby();
+    } else if (code === 'KeyR') {
+      this.toggleRestOrSit();
+    } else if (code === 'KeyU') {
+      this.upgradeNearbyStructure();
+    } else if (code === 'KeyF') {
+      this.eatFood();
+    } else if (code === 'KeyB') {
+      this.exitActivity();
+      this.selectBuildKind(this.buildModeKind ? null : 'campfire');
+    } else if (code === 'KeyC') {
+      this.callbacks.onToggleCraft();
+    } else if (code === 'KeyM') {
+      this.callbacks.onToggleMap();
+    } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
+      this.exitActivity();
+      this.tryDash();
+    } else if (code === 'Digit1') {
+      this.selectBuildKind('campfire');
+    } else if (code === 'Digit2') {
+      this.selectBuildKind('house');
+    } else if (code === 'Digit3') {
+      this.selectBuildKind('watchtower');
+    } else if (code === 'Digit4') {
+      this.selectBuildKind('farm');
+    } else if (code === 'Digit5') {
+      this.selectBuildKind('wall');
+    } else if (code === 'Digit6') {
+      this.selectBuildKind('beacon');
+    }
+  }
+
+  private handleKeyUp(e: KeyboardEvent): void {
+    this.heldKeys.delete(e.code);
+  }
+
+  private handleBlur(): void {
+    this.heldKeys.clear();
+    this.mouseDown = false;
+  }
+
+  private handleMouseMove(e: MouseEvent): void {
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouseScreenX = e.clientX - rect.left;
+    this.mouseScreenY = e.clientY - rect.top;
+  }
+
+  private handleMouseDown(e: MouseEvent): void {
+    if (this.paused || this.isDead) return;
+    soundEngine.unlock();
+    const rect = this.canvas.getBoundingClientRect();
+    this.mouseScreenX = e.clientX - rect.left;
+    this.mouseScreenY = e.clientY - rect.top;
+
+    if (e.button === 2) {
+      if (this.buildModeKind) {
+        this.buildModeKind = null;
+        this.pushHudSnapshot(true);
+      } else {
+        this.interactNearby();
+      }
+      return;
+    }
+
+    if (e.button === 0) {
+      if (this.buildModeKind) {
+        this.tryPlaceStructureAtCursor();
+      } else {
+        if (this.activity !== 'active') {
+          this.exitActivity();
+        }
+        this.mouseDown = true;
+        this.triggerSwing(false);
+      }
+    }
+  }
+
+  private handleMouseUp(): void {
+    this.mouseDown = false;
+  }
+
+  private handleContextMenu(e: MouseEvent): void {
+    e.preventDefault();
+  }
+
+  private getCursorWorldPos(): { x: number; y: number } {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const z = this.cameraZoom || 1;
+    return {
+      x: this.cameraX - w / (2 * z) + this.mouseScreenX / z,
+      y: this.cameraY - h / (2 * z) + this.mouseScreenY / z,
+    };
+  }
+
+  private getBuildGhostPos(): { x: number; y: number; valid: boolean } | null {
+    if (!this.buildModeKind) return null;
+    const cursor = this.getCursorWorldPos();
+    // Clamp build placement within reasonable 220px reach of player
+    const dx = cursor.x - this.px;
+    const dy = cursor.y - this.py;
+    const dist = Math.hypot(dx, dy);
+    const maxReach = 220;
+    let gx = cursor.x;
+    let gy = cursor.y;
+    if (dist > maxReach) {
+      gx = this.px + (dx / dist) * maxReach;
+      gy = this.py + (dy / dist) * maxReach;
+    }
+    // Snap cleanly to 24px grid for neat village layouts
+    gx = Math.round(gx / 24) * 24;
+    gy = Math.round(gy / 24) * 24;
+
+    const recipe = STRUCTURE_RECIPES[this.buildModeKind];
+    let valid = isBuildableLand(gx, gy, this.seed) && canAfford(this.inventory, recipe.costs[0]);
+    if (valid && Math.hypot(gx - this.px, gy - this.py) < recipe.radius + 14) {
+      valid = false;
+    }
+    if (valid) {
+      for (const s of this.structures.values()) {
+        if (Math.hypot(s.x - gx, s.y - gy) < s.radius + recipe.radius - 4) {
+          valid = false;
+          break;
+        }
+      }
+    }
+    return { x: gx, y: gy, valid };
+  }
+
+  private tryPlaceStructureAtCursor(): void {
+    if (!this.buildModeKind) return;
+    const ghost = this.getBuildGhostPos();
+    if (!ghost) return;
+    const recipe = STRUCTURE_RECIPES[this.buildModeKind];
+
+    if (!canAfford(this.inventory, recipe.costs[0])) {
+      this.pushToast('Not Enough Materials', `Gather more resources to build ${recipe.name}.`, '#fb7185');
+      return;
+    }
+    if (!ghost.valid) {
+      this.addFloatingText(ghost.x, ghost.y - 20, 'Blocked / Too Close', '#fda4af');
+      return;
+    }
+
+    this.inventory = deductCost(this.inventory, recipe.costs[0]);
+    this.stats.structuresBuilt += 1;
+    soundEngine.playBuild();
+    this.shakeMag = Math.max(this.shakeMag, 4);
+
+    if (this.mode === 'multiplayer') {
+      this.sendWs({
+        type: 'place_structure',
+        kind: this.buildModeKind,
+        x: ghost.x,
+        y: ghost.y,
+      });
+    } else {
+      const s: Structure = {
+        id: `local_struct_${this.nextLocalId++}`,
+        kind: this.buildModeKind,
+        x: ghost.x,
+        y: ghost.y,
+        level: 1,
+        hp: recipe.maxHpByLevel[0],
+        maxHp: recipe.maxHpByLevel[0],
+        ownerId: this.localPlayerId,
+        ownerName: this.playerName,
+        radius: recipe.radius,
+        readyFood: this.buildModeKind === 'farm' ? 0 : undefined,
+        lastActionAt: Date.now(),
+      };
+      this.structures.set(s.id, s);
+      this.spawnBurst(s.x, s.y, '#fde68a', 16);
+      this.recomputeMaxStats();
+      this.checkVictory();
+    }
+
+    this.addFloatingText(ghost.x, ghost.y - 28, `Built ${recipe.name}!`, '#fde047');
+    // Keep wall mode active for easy fencing; exit build mode for single structures
+    if (this.buildModeKind !== 'wall') {
+      this.buildModeKind = null;
+    }
+    this.pushHudSnapshot(true);
+  }
+
+  private tryDash(): void {
+    if (this.dashCooldown > 0 || this.stamina < 24) return;
+    this.stamina -= 24;
+    this.dashTimer = 0.19;
+    this.dashCooldown = 0.65;
+    this.invulnUntil = Math.max(this.invulnUntil, Date.now() + 260);
+    soundEngine.playDash();
+    this.spawnBurst(this.px, this.py + 8, '#e7d5b5', 8);
+  }
+
+  private triggerSwing(autoTargetNearest: boolean): void {
+    if (this.swingCooldown > 0) return;
+
+    if (autoTargetNearest) {
+      // Face nearest enemy or resource node within 95px for silky keyboard-only play
+      let bestDist = 98;
+      let targetX: number | null = null;
+      let targetY: number | null = null;
+      for (const e of this.enemies.values()) {
+        const d = Math.hypot(e.x - this.px, e.y - this.py);
+        if (d < bestDist) {
+          bestDist = d;
+          targetX = e.x;
+          targetY = e.y;
+        }
+      }
+      if (targetX === null) {
+        for (const n of this.nodes.values()) {
+          if (n.respawnAt > 0) continue;
+          const d = Math.hypot(n.x - this.px, n.y - this.py);
+          if (d < bestDist) {
+            bestDist = d;
+            targetX = n.x;
+            targetY = n.y;
+          }
+        }
+      }
+      if (targetX !== null && targetY !== null) {
+        this.facing = Math.atan2(targetY - this.py, targetX - this.px);
+      }
+    } else {
+      const cursor = this.getCursorWorldPos();
+      this.facing = Math.atan2(cursor.y - this.py, cursor.x - this.px);
+    }
+
+    this.swingTimer = 0.22;
+    this.swingCooldown = this.gear.toolTier === 3 ? 0.26 : this.gear.toolTier === 2 ? 0.3 : 0.34;
+    this.sendWs({ type: 'swing', facing: this.facing });
+
+    const reach = this.gear.toolTier === 3 ? 78 : this.gear.toolTier === 2 ? 68 : 62;
+    const hitCenterX = this.px + Math.cos(this.facing) * 34;
+    const hitCenterY = this.py + Math.sin(this.facing) * 34;
+    const meleeDamage = this.gear.toolTier === 3 ? 44 : this.gear.toolTier === 2 ? 28 : 16;
+    const harvestPower = this.gear.toolTier === 3 ? 45 : this.gear.toolTier === 2 ? 28 : 16;
+
+    let hitSomething = false;
+
+    // 1. Strike enemies in arc
+    for (const enemy of Array.from(this.enemies.values())) {
+      const dist = Math.hypot(enemy.x - hitCenterX, enemy.y - hitCenterY);
+      if (dist <= reach * 0.68 + enemy.radius) {
+        hitSomething = true;
+        const ang = Math.atan2(enemy.y - this.py, enemy.x - this.px);
+        const knockX = Math.cos(ang) * 240;
+        const knockY = Math.sin(ang) * 240;
+        soundEngine.playHitEnemy();
+        this.spawnBurst(enemy.x, enemy.y, '#fda4af', 9);
+        this.addFloatingText(enemy.x, enemy.y - 24, `-${meleeDamage}`, '#fff1f2', 1.05);
+        this.shakeMag = Math.max(this.shakeMag, 4.5);
+
+        if (this.mode === 'multiplayer') {
+          this.sendWs({
+            type: 'hit_enemy',
+            enemyId: enemy.id,
+            damage: meleeDamage,
+            knockX,
+            knockY,
+          });
+        } else {
+          enemy.hp -= meleeDamage;
+          enemy.hitFlashUntil = Date.now() + 140;
+          enemy.vx += knockX;
+          enemy.vy += knockY;
+          if (enemy.hp <= 0) {
+            this.hitstopTimer = 0.04;
+            this.shakeMag = Math.max(this.shakeMag, 7);
+            this.enemies.delete(enemy.id);
+            this.stats.enemiesDefeated += 1;
+            this.spawnBurst(enemy.x, enemy.y, '#fb7185', 18);
+            this.grantLocalEnemyLoot(enemy);
+            this.pushHudSnapshot(true);
+          }
+        }
+      }
+    }
+
+    // 2. Harvest resource nodes in arc
+    for (const node of this.nodes.values()) {
+      if (node.respawnAt > 0) continue;
+      const dist = Math.hypot(node.x - hitCenterX, node.y - hitCenterY);
+      if (dist <= reach * 0.65 + node.radius) {
+        hitSomething = true;
+        const isStone = node.kind === 'stone_rock' || node.kind === 'iron_vein' || node.kind === 'crystal_spire';
+        if (isStone) soundEngine.playMine();
+        else soundEngine.playChop(this.gear.toolTier > 1);
+
+        const chipColor =
+          node.kind === 'crystal_spire'
+            ? '#c084fc'
+            : node.kind === 'berry_bush'
+              ? '#ff4d6d'
+              : isStone
+                ? '#cbd5e1'
+                : '#b47c44';
+        this.spawnBurst(node.x, node.y - 8, chipColor, 7);
+        this.shakeMag = Math.max(this.shakeMag, 2.8);
+
+        if (this.mode === 'multiplayer') {
+          this.sendWs({
+            type: 'hit_node',
+            nodeId: node.id,
+            damage: harvestPower,
+          });
+        } else {
+          node.hp = Math.max(0, node.hp - harvestPower);
+          if (node.hp <= 0) {
+            this.hitstopTimer = 0.032;
+            node.respawnAt = Date.now() + 45000;
+            this.spawnBurst(node.x, node.y - 10, chipColor, 15);
+            this.grantLocalNodeLoot(node);
+            this.pushHudSnapshot(true);
+          }
+        }
+        // Only harvest 1 node per swing unless Rune Blade (cleaves up to 2!)
+        if (this.gear.toolTier < 3) break;
+      }
+    }
+
+    if (!hitSomething) {
+      soundEngine.playSwing();
+    }
+  }
+
+  private grantLocalNodeLoot(node: ResourceNode): void {
+    const map: Record<
+      ResourceNode['kind'],
+      [ResourceKey, number, ResourceKey?, number?]
+    > = {
+      palm_tree: ['wood', 4, 'food', 1],
+      jungle_tree: ['wood', 6],
+      berry_bush: ['food', 4],
+      stone_rock: ['stone', 4],
+      iron_vein: ['iron', 3, 'stone', 2],
+      crystal_spire: ['crystal', 2, 'stone', 2],
+      wreck_crate: ['wood', 4, 'iron', 2],
+    };
+    const [r1, a1, r2, a2] = map[node.kind];
+    this.grantResource(r1, a1, node.x, node.y - 12);
+    this.stats.resourcesGathered += a1;
+    if (r2 && a2) {
+      this.grantResource(r2, a2, node.x, node.y - 30);
+      this.stats.resourcesGathered += a2;
+    }
+  }
+
+  private grantLocalEnemyLoot(enemy: EnemyEntity): void {
+    const lootMap: Record<EnemyEntity['kind'], Partial<Record<ResourceKey, number>>> = {
+      crab: { food: 3, gold: 12 },
+      boar: { food: 5, wood: 2, gold: 18 },
+      stalker: { crystal: 2, gold: 28 },
+      guardian: { stone: 6, iron: 3, crystal: 2, gold: 45 },
+      dakat: { gold: 38, iron: 3, food: 3, wood: 4 },
+    };
+    let offset = 0;
+    for (const [k, v] of Object.entries(lootMap[enemy.kind])) {
+      if (!v) continue;
+      this.grantResource(k as ResourceKey, v, enemy.x, enemy.y - offset);
+      offset += 18;
+    }
+  }
+
+  private grantResource(key: ResourceKey, amount: number, x: number, y: number): void {
+    this.inventory[key] += amount;
+    const colors: Record<ResourceKey, string> = {
+      wood: '#e2a76f',
+      stone: '#cbd5e1',
+      food: '#4ade80',
+      iron: '#f5b878',
+      crystal: '#d8b4fe',
+      gold: '#fde047',
+    };
+    const label = key.charAt(0).toUpperCase() + key.slice(1);
+    this.addFloatingText(x, y, `+${amount} ${label}`, colors[key]);
+  }
+
+  private update(dt: number, now: number): void {
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    // Hold-click continuous harvesting
+    if (this.mouseDown && !this.buildModeKind && this.swingCooldown <= 0) {
+      this.triggerSwing(false);
+    }
+
+    this.swingTimer = Math.max(0, this.swingTimer - dt);
+    this.swingCooldown = Math.max(0, this.swingCooldown - dt);
+    this.dashTimer = Math.max(0, this.dashTimer - dt);
+    this.dashCooldown = Math.max(0, this.dashCooldown - dt);
+    this.shakeMag = Math.max(0, this.shakeMag - dt * 22);
+    this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 2.4);
+
+    // 1. Player Movement (WASD / Arrow Keys)
+    let ix = 0;
+    let iy = 0;
+    if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) iy -= 1;
+    if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) iy += 1;
+    if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) ix -= 1;
+    if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) ix += 1;
+
+    // Moving or clicking smoothly stands you up from bonfire or exits house
+    if ((ix !== 0 || iy !== 0) && this.activity !== 'active') {
+      this.exitActivity();
+    }
+
+    if (this.activity === 'active') {
+      if (ix !== 0 || iy !== 0) {
+        const len = Math.hypot(ix, iy);
+        ix /= len;
+        iy /= len;
+        if (this.swingTimer <= 0) {
+          this.facing = Math.atan2(iy, ix);
+        }
+        this.walkCycle += dt * (this.dashTimer > 0 ? 2.4 : 1.15);
+      }
+
+      const elev = getIslandElevation(this.px, this.py, this.seed);
+      const inWater = elev < 0.39;
+      const baseSpeed = this.gear.hasBackpack ? 245 : 206;
+      const speed =
+        (this.dashTimer > 0 ? baseSpeed * 2.15 : baseSpeed) * (inWater ? 0.72 : 1);
+
+      const targetVx = ix * speed;
+      const targetVy = iy * speed;
+      const accel = 1 - Math.exp(-16 * dt);
+      this.pvx += (targetVx - this.pvx) * accel;
+      this.pvy += (targetVy - this.pvy) * accel;
+
+      // Water splash particles while wading
+      if (inWater && Math.hypot(this.pvx, this.pvy) > 40 && Math.random() < 0.25) {
+        this.particles.push({
+          x: this.px + (Math.random() - 0.5) * 14,
+          y: this.py + 10,
+          vx: (Math.random() - 0.5) * 35,
+          vy: (Math.random() - 0.5) * 35,
+          life: 0.35,
+          maxLife: 0.35,
+          size: 3.5,
+          color: '#e0f7ff',
+        });
+      }
+
+      const tryMove = (nx: number, ny: number): boolean => {
+        if (!isWalkableLand(nx, ny, this.seed)) return false;
+        for (const n of this.nodes.values()) {
+          if (n.respawnAt > 0 || n.kind === 'berry_bush') continue;
+          if (Math.hypot(nx - n.x, ny - n.y) < n.radius + 9) return false;
+        }
+        for (const s of this.structures.values()) {
+          if (s.kind === 'farm' || s.kind === 'campfire') continue;
+          if (Math.hypot(nx - s.x, ny - s.y) < s.radius + 8) return false;
+        }
+        return true;
+      };
+
+      const nextX = this.px + this.pvx * dt;
+      const nextY = this.py + this.pvy * dt;
+      if (tryMove(nextX, this.py)) this.px = nextX;
+      if (tryMove(this.px, nextY)) this.py = nextY;
+    } else {
+      // Ensure structure still exists while sitting/resting
+      if (!this.activityTargetId || !this.structures.has(this.activityTargetId)) {
+        this.exitActivity();
+      } else if (this.activity === 'sitting_fire') {
+        this.fireCrackleTimer -= dt;
+        if (this.fireCrackleTimer <= 0) {
+          this.fireCrackleTimer = 0.65 + Math.random() * 1.1;
+          soundEngine.playFireCrackle();
+        }
+        // Extra cozy warm recovery behind the bonfire
+        this.hp = Math.min(this.maxHp, this.hp + 8 * dt);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 30 * dt);
+      } else if (this.activity === 'resting_house') {
+        this.hp = Math.min(this.maxHp, this.hp + 16 * dt);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 35 * dt);
+        const house = this.structures.get(this.activityTargetId);
+        if (house && Math.random() < 0.14) {
+          this.particles.push({
+            x: house.x + 20 + (Math.random() - 0.5) * 6,
+            y: house.y - 46,
+            vx: 8 + Math.random() * 8,
+            vy: -24 - Math.random() * 14,
+            life: 1.1,
+            maxLife: 1.1,
+            size: 6,
+            color: 'rgba(226, 232, 240, 0.55)',
+          });
+        }
+      }
+    }
+
+    // Smooth camera follow + cozy zoom when resting in cabin or sitting behind bonfire!
+    const targetZoom = this.activity === 'active' ? 1 : 1.24;
+    this.cameraZoom += (targetZoom - this.cameraZoom) * (1 - Math.exp(-5 * dt));
+
+    const camLerp = 1 - Math.exp(-9 * dt);
+    const camTargetY = this.activity === 'sitting_fire' ? this.py + 12 : this.py;
+    this.cameraX += (this.px - this.cameraX) * camLerp;
+    this.cameraY += (camTargetY - this.cameraY) * camLerp;
+    const halfW = window.innerWidth / (2 * this.cameraZoom);
+    const halfH = window.innerHeight / (2 * this.cameraZoom);
+    this.cameraX = Math.max(halfW, Math.min(WORLD_SIZE - halfW, this.cameraX));
+    this.cameraY = Math.max(halfH, Math.min(WORLD_SIZE - halfH, this.cameraY));
+
+    // Stamina regen
+    this.stamina = Math.min(this.maxStamina, this.stamina + 22 * dt);
+
+    // 2. Landmark Discovery check
+    for (const lm of LANDMARKS) {
+      if (!this.discoveredLandmarks.has(lm.id)) {
+        if (Math.hypot(this.px - lm.x, this.py - lm.y) < lm.radius * 0.85) {
+          this.discoveredLandmarks.add(lm.id);
+          this.inventory.gold += 35;
+          soundEngine.playDiscovery();
+          this.pushToast(`Discovered ${lm.name}!`, `${lm.subtitle} · +35 Gold`, lm.accentColor);
+          this.pushHudSnapshot(true);
+        }
+      }
+    }
+
+    // 3. Survival vitals (hunger drain, campfire/house healing, storm exposure)
+    const { sheltered, nearFire } = this.getShelterStatus();
+    const hungerDrain =
+      this.activity === 'resting_house'
+        ? 0.12
+        : this.activity === 'sitting_fire'
+          ? 0.25
+          : sheltered
+            ? 0.55
+            : 0.82;
+    this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
+
+    if (nearFire || sheltered) {
+      this.hp = Math.min(this.maxHp, this.hp + (sheltered ? 5.5 : 3.2) * dt);
+    }
+    if (this.hunger <= 0 && this.activity !== 'resting_house') {
+      this.hp = Math.max(0, this.hp - 2.6 * dt);
+    }
+    if (this.weather === 'storm' && !sheltered && !nearFire && this.activity === 'active') {
+      this.hp = Math.max(0, this.hp - 1.5 * dt);
+      if (Math.random() < 0.004) {
+        this.lightningAlpha = 0.42;
+        this.shakeMag = Math.max(this.shakeMag, 4);
+      }
+    }
+
+    // Ambient campfire embers & curling realistic woodsmoke
+    for (const s of this.structures.values()) {
+      if (s.kind === 'campfire') {
+        if (Math.random() < 0.16) {
+          this.particles.push({
+            x: s.x + (Math.random() - 0.5) * 14,
+            y: s.y - 10,
+            vx: (Math.random() - 0.5) * 18,
+            vy: -32 - Math.random() * 25,
+            life: 0.72,
+            maxLife: 0.72,
+            size: 3.2,
+            color: Math.random() < 0.5 ? '#fde047' : '#f97316',
+          });
+        }
+        if (Math.random() < 0.06) {
+          this.particles.push({
+            x: s.x + (Math.random() - 0.5) * 8,
+            y: s.y - 22,
+            vx: 6 + (Math.random() - 0.5) * 10,
+            vy: -20 - Math.random() * 14,
+            life: 1.0,
+            maxLife: 1.0,
+            size: 6,
+            color: 'rgba(203, 213, 225, 0.35)',
+          });
+        }
+      }
+    }
+
+    // 4. Solo simulation tick (day/night, weather, respawns, farms, watchtowers, enemies)
+    if (this.mode === 'solo') {
+      this.updateSoloWorld(dt, now);
+    } else {
+      for (const rp of this.remotePlayers.values()) {
+        if (rp.id === this.localPlayerId) continue;
+        const cur = this.remoteDisplayPos.get(rp.id) ?? { x: rp.x, y: rp.y, facing: rp.facing };
+        const lerp = 1 - Math.exp(-12 * dt);
+        cur.x += (rp.x - cur.x) * lerp;
+        cur.y += (rp.y - cur.y) * lerp;
+        cur.facing = rp.facing;
+        this.remoteDisplayPos.set(rp.id, cur);
+      }
+    }
+
+    // 5. Enemy contact damage against local player (safe when resting inside created House!)
+    if (now >= this.invulnUntil && this.activity !== 'resting_house') {
+      for (const enemy of this.enemies.values()) {
+        const d = Math.hypot(enemy.x - this.px, enemy.y - this.py);
+        if (d < enemy.radius + 14 && (enemy.state === 'attack' || enemy.state === 'chase')) {
+          if (this.activity === 'sitting_fire') this.exitActivity();
+          const dmg =
+            enemy.kind === 'guardian'
+              ? 18
+              : enemy.kind === 'dakat'
+                ? 15
+                : enemy.kind === 'stalker'
+                  ? 14
+                  : enemy.kind === 'boar'
+                    ? 12
+                    : 8;
+          this.hp = Math.max(0, this.hp - dmg);
+          this.invulnUntil = now + 950;
+          this.hitFlashUntil = now + 180;
+          this.shakeMag = Math.max(this.shakeMag, 8);
+          soundEngine.playHurt();
+          this.addFloatingText(this.px, this.py - 28, `-${dmg}`, '#fb7185', 1.15);
+          this.spawnBurst(this.px, this.py, '#fb7185', 10);
+          const ang = Math.atan2(this.py - enemy.y, this.px - enemy.x);
+          this.pvx += Math.cos(ang) * 280;
+          this.pvy += Math.sin(ang) * 280;
+          this.pushHudSnapshot(true);
+          break;
+        }
+      }
+    }
+
+    // Death check
+    if (this.hp <= 0 && !this.isDead) {
+      this.isDead = true;
+      this.heldKeys.clear();
+      this.mouseDown = false;
+      this.callbacks.onGameOver();
+      this.pushHudSnapshot(true);
+      return;
+    }
+
+    // 6. Update particles, floating texts, projectiles, pings
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+    }
+
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.life -= dt;
+      if (ft.life <= 0) {
+        this.floatingTexts.splice(i, 1);
+        continue;
+      }
+      ft.y += ft.vy * dt;
+    }
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const pr = this.projectiles[i];
+      pr.progress += dt * 4.8;
+      if (pr.progress >= 1) {
+        this.spawnBurst(pr.toX, pr.toY, pr.color, 6);
+        this.projectiles.splice(i, 1);
+      }
+    }
+
+    this.pings = this.pings.filter((p) => now - p.createdAt < 6500);
+
+    // 7. Network position sync (~16Hz) in multiplayer
+    if (this.mode === 'multiplayer' && now - this.lastNetSyncAt > 62) {
+      this.lastNetSyncAt = now;
+      this.sendWs({
+        type: 'move',
+        x: Math.round(this.px * 10) / 10,
+        y: Math.round(this.py * 10) / 10,
+        facing: Math.round(this.facing * 100) / 100,
+        hp: Math.round(this.hp),
+        maxHp: this.maxHp,
+        toolTier: this.gear.toolTier,
+        hasLantern: this.gear.hasLantern,
+        activity: this.activity,
+      });
+    }
+
+    // 8. Autosave Solo every 6 seconds
+    if (this.mode === 'solo' && now - this.lastSaveAt > 6000) {
+      this.lastSaveAt = now;
+      this.saveSoloProgress();
+    }
+
+    // 9. Throttled HUD snapshot push (~10Hz)
+    if (now - this.lastHudPushAt > 100) {
+      this.lastHudPushAt = now;
+      this.pushHudSnapshot(false);
+    }
+  }
+
+  private updateSoloWorld(dt: number, now: number): void {
+    // Day/night (~150s per day; fast-forwards cleanly at 14x speed when sleeping through night in your cabin!)
+    const timeRate = this.sleepingToDawn ? 14 : 1;
+    this.timeOfDay += (dt * timeRate) / 150;
+    if (this.timeOfDay >= 1) {
+      this.timeOfDay -= 1;
+      this.dayNumber += 1;
+      this.pushToast(`Day ${this.dayNumber} Dawn`, 'The island awakens under golden light.', '#f5b841');
+    }
+    if (this.sleepingToDawn && this.timeOfDay >= 0.29 && this.timeOfDay <= 0.45) {
+      this.sleepingToDawn = false;
+      this.hp = this.maxHp;
+      this.stamina = this.maxStamina;
+      soundEngine.playDiscovery();
+      this.exitActivity();
+      this.pushToast(`Good Morning · Day ${this.dayNumber}`, 'You slept soundly in your cabin and woke fully rested!', '#fde047');
+    }
+
+    const isNight = getNightFactor(this.timeOfDay) > 0.6;
+
+    // Weather transitions
+    this.weatherTimer -= dt;
+    if (this.weatherTimer <= 0) {
+      if (this.weather === 'clear') {
+        this.weather = Math.random() < 0.55 ? 'rain' : 'storm';
+        this.weatherTimer = 28 + Math.random() * 18;
+        if (this.weather === 'storm') {
+          this.pushToast('Tropical Storm Approaching!', 'Take shelter near a Cabin or Campfire.', '#38bdf8');
+        }
+      } else {
+        this.weather = 'clear';
+        this.weatherTimer = 68 + Math.random() * 40;
+      }
+    }
+
+    // Respawn nodes
+    for (const node of this.nodes.values()) {
+      if (node.respawnAt > 0 && now >= node.respawnAt) {
+        node.hp = node.maxHp;
+        node.respawnAt = 0;
+      }
+    }
+
+    // Farms & Watchtowers
+    for (const s of this.structures.values()) {
+      if (s.kind === 'farm') {
+        const interval = s.level === 1 ? 16000 : s.level === 2 ? 11000 : 7500;
+        const maxReady = s.level * 3;
+        const cur = s.readyFood ?? 0;
+        if (cur < maxReady && now - (s.lastActionAt ?? 0) >= interval) {
+          s.readyFood = cur + 1;
+          s.lastActionAt = now;
+        }
+      } else if (s.kind === 'watchtower') {
+        const cooldown = s.level === 1 ? 1400 : s.level === 2 ? 980 : 650;
+        const range = s.level === 1 ? 260 : s.level === 2 ? 320 : 390;
+        const dmg = s.level === 1 ? 18 : s.level === 2 ? 28 : 42;
+        if (now - (s.lastActionAt ?? 0) >= cooldown) {
+          let nearest: EnemyEntity | null = null;
+          let bestDist = range;
+          for (const e of this.enemies.values()) {
+            const d = Math.hypot(e.x - s.x, e.y - s.y);
+            if (d < bestDist) {
+              bestDist = d;
+              nearest = e;
+            }
+          }
+          if (nearest) {
+            s.lastActionAt = now;
+            nearest.hp -= dmg;
+            nearest.hitFlashUntil = now + 140;
+            this.projectiles.push({
+              fromX: s.x,
+              fromY: s.y - 24,
+              toX: nearest.x,
+              toY: nearest.y,
+              progress: 0,
+              color: s.level === 3 ? '#c084fc' : s.level === 2 ? '#38bdf8' : '#fde047',
+            });
+            soundEngine.playArrow();
+            if (nearest.hp <= 0) {
+              this.enemies.delete(nearest.id);
+              this.stats.enemiesDefeated += 1;
+              this.spawnBurst(nearest.x, nearest.y, '#fb7185', 14);
+              this.grantLocalEnemyLoot(nearest);
+            }
+          }
+        }
+      }
+    }
+
+    // Night stalker spawn & periodic Island Dakat bandit raids!
+    const stalkers = Array.from(this.enemies.values()).filter((e) => e.kind === 'stalker').length;
+    if (isNight && stalkers < 3 && Math.random() < 0.006 && !this.sleepingToDawn) {
+      const ang = Math.random() * Math.PI * 2;
+      const dist = 360 + Math.random() * 140;
+      const sx = this.px + Math.cos(ang) * dist;
+      const sy = this.py + Math.sin(ang) * dist;
+      if (isWalkableLand(sx, sy, this.seed)) {
+        const id = `local_enemy_${this.nextLocalId++}`;
+        this.enemies.set(id, createEnemy(id, 'stalker', sx, sy));
+      }
+    }
+
+    this.dakatRaidTimer -= dt;
+    const dakats = Array.from(this.enemies.values()).filter((e) => e.kind === 'dakat').length;
+    if (this.dakatRaidTimer <= 0 && !this.sleepingToDawn) {
+      this.dakatRaidTimer = 85 + Math.random() * 35;
+      if (dakats < 6) {
+        let spawned = 0;
+        for (let i = 0; i < 2; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = 390 + Math.random() * 110;
+          const sx = this.px + Math.cos(ang) * dist;
+          const sy = this.py + Math.sin(ang) * dist;
+          if (isBuildableLand(sx, sy, this.seed)) {
+            const id = `local_dakat_${this.nextLocalId++}`;
+            const dakat = createEnemy(id, 'dakat', sx, sy);
+            dakat.homeX = this.px;
+            dakat.homeY = this.py;
+            this.enemies.set(id, dakat);
+            spawned++;
+          }
+        }
+        if (spawned > 0) {
+          soundEngine.playRaidHorn();
+          this.pushToast(
+            'Island Dakats Raiding!',
+            'Masked island bandits spotted nearby — defend your camp or take shelter!',
+            '#ef4444'
+          );
+        }
+      }
+    }
+
+    // Enemy AI
+    for (const enemy of this.enemies.values()) {
+      enemy.stateTimer = Math.max(0, enemy.stateTimer - dt);
+      const playerHiddenInHouse = this.activity === 'resting_house';
+      const distToPlayer = playerHiddenInHouse
+        ? 9999
+        : Math.hypot(this.px - enemy.x, this.py - enemy.y);
+      const aggroRange =
+        enemy.kind === 'stalker'
+          ? 370
+          : enemy.kind === 'dakat'
+            ? 340
+            : enemy.kind === 'guardian'
+              ? 270
+              : 225;
+      const baseSpd =
+        enemy.kind === 'crab'
+          ? 82
+          : enemy.kind === 'boar'
+            ? 106
+            : enemy.kind === 'dakat'
+              ? 116
+              : enemy.kind === 'stalker'
+                ? this.gear.hasLantern && distToPlayer < 190
+                  ? 84
+                  : 122
+                : 74;
+
+      if (enemy.state === 'windup') {
+        enemy.vx *= 0.85;
+        enemy.vy *= 0.85;
+        if (enemy.stateTimer <= 0) {
+          enemy.state = 'attack';
+          enemy.stateTimer = 0.28;
+          const ang = Math.atan2(enemy.targetY - enemy.y, enemy.targetX - enemy.x);
+          enemy.facing = ang;
+          enemy.vx = Math.cos(ang) * baseSpd * 2.5;
+          enemy.vy = Math.sin(ang) * baseSpd * 2.5;
+        }
+      } else if (enemy.state === 'attack') {
+        if (enemy.stateTimer <= 0) {
+          enemy.state = 'retreat';
+          enemy.stateTimer = 0.65;
+          enemy.vx *= 0.35;
+          enemy.vy *= 0.35;
+        }
+      } else if (enemy.state === 'retreat') {
+        enemy.vx *= 0.88;
+        enemy.vy *= 0.88;
+        if (enemy.stateTimer <= 0) enemy.state = 'idle';
+      } else if (distToPlayer < aggroRange) {
+        const ang = Math.atan2(this.py - enemy.y, this.px - enemy.x);
+        enemy.facing = ang;
+        if (distToPlayer < (enemy.kind === 'guardian' ? 86 : 72)) {
+          enemy.state = 'windup';
+          enemy.stateTimer = enemy.kind === 'guardian' ? 0.62 : 0.46;
+          enemy.targetX = this.px;
+          enemy.targetY = this.py;
+          enemy.vx = 0;
+          enemy.vy = 0;
+        } else {
+          enemy.state = 'chase';
+          enemy.vx = Math.cos(ang) * baseSpd;
+          enemy.vy = Math.sin(ang) * baseSpd;
+        }
+      } else {
+        const dHome = Math.hypot(enemy.homeX - enemy.x, enemy.homeY - enemy.y);
+        if (dHome > 130) {
+          const ang = Math.atan2(enemy.homeY - enemy.y, enemy.homeX - enemy.x);
+          enemy.facing = ang;
+          enemy.vx = Math.cos(ang) * baseSpd * 0.45;
+          enemy.vy = Math.sin(ang) * baseSpd * 0.45;
+        } else if (enemy.stateTimer <= 0) {
+          const ang = Math.random() * Math.PI * 2;
+          enemy.facing = ang;
+          enemy.vx = Math.cos(ang) * baseSpd * 0.25;
+          enemy.vy = Math.sin(ang) * baseSpd * 0.25;
+          enemy.stateTimer = 1.6 + Math.random() * 2;
+        }
+      }
+
+      const nx = enemy.x + enemy.vx * dt;
+      const ny = enemy.y + enemy.vy * dt;
+      let blocked = !isWalkableLand(nx, ny, this.seed);
+      if (!blocked) {
+        for (const s of this.structures.values()) {
+          if (s.kind === 'farm') continue;
+          if (Math.hypot(nx - s.x, ny - s.y) < s.radius + enemy.radius) {
+            blocked = true;
+            if (enemy.state === 'attack' || enemy.state === 'chase') {
+              s.hp -= (enemy.kind === 'guardian' ? 14 : 7) * dt;
+              if (s.hp <= 0) {
+                this.structures.delete(s.id);
+                this.recomputeMaxStats();
+                this.pushToast('Structure Destroyed!', 'Reinforce your camp with Walls & Watchtowers.', '#fb7185');
+              }
+            }
+            break;
+          }
+        }
+      }
+      if (!blocked) {
+        enemy.x = nx;
+        enemy.y = ny;
+      } else {
+        enemy.vx *= -0.4;
+        enemy.vy *= -0.4;
+      }
+    }
+  }
+
+  private render(now: number): void {
+    if (!this.terrainCanvas) return;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const shakeX = this.shakeMag > 0.2 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
+    const shakeY = this.shakeMag > 0.2 ? (Math.random() - 0.5) * this.shakeMag * 2 : 0;
+
+    // Build interpolated remote players array
+    const interpolatedRemotes: RemotePlayerState[] = [];
+    for (const rp of this.remotePlayers.values()) {
+      if (rp.id === this.localPlayerId) continue;
+      const disp = this.remoteDisplayPos.get(rp.id);
+      interpolatedRemotes.push(
+        disp ? { ...rp, x: disp.x, y: disp.y, facing: disp.facing } : rp
+      );
+    }
+
+    const interactPrompt = this.computeInteractPrompt();
+
+    renderGameWorld(this.ctx, w, h, this.terrainCanvas, {
+      now,
+      timeOfDay: this.timeOfDay,
+      weather: this.weather,
+      lightningAlpha: this.lightningAlpha,
+      cameraX: this.cameraX,
+      cameraY: this.cameraY,
+      cameraZoom: this.cameraZoom,
+      shakeX,
+      shakeY,
+      localPlayer: {
+        id: this.localPlayerId,
+        name: this.playerName,
+        color: this.playerColor,
+        x: this.px,
+        y: this.py,
+        facing: this.facing,
+        hp: this.hp,
+        maxHp: this.maxHp,
+        toolTier: this.gear.toolTier,
+        hasLantern: this.gear.hasLantern,
+        walkCycle: this.walkCycle,
+        swingProgress: this.swingTimer > 0 ? this.swingTimer / 0.22 : 0,
+        dashTimer: this.dashTimer,
+        hitFlashUntil: this.hitFlashUntil,
+        activity: this.activity,
+        activityTargetId: this.activityTargetId,
+      },
+      remotePlayers: interpolatedRemotes,
+      nodes: Array.from(this.nodes.values()),
+      chests: Array.from(this.chests.values()),
+      structures: Array.from(this.structures.values()),
+      enemies: Array.from(this.enemies.values()),
+      particles: this.particles,
+      floatingTexts: this.floatingTexts,
+      projectiles: this.projectiles,
+      pings: this.pings,
+      buildGhost: this.buildModeKind
+        ? (() => {
+            const g = this.getBuildGhostPos();
+            return g ? { kind: this.buildModeKind, x: g.x, y: g.y, valid: g.valid } : null;
+          })()
+        : null,
+      interactPrompt,
+    });
+  }
+
+  private computeInteractPrompt(): { x: number; y: number; label: string; sublabel?: string } | null {
+    if (this.buildModeKind) return null;
+
+    // Nearest unopened chest
+    for (const c of this.chests.values()) {
+      if (c.opened) continue;
+      if (Math.hypot(c.x - this.px, c.y - this.py) < 78) {
+        return {
+          x: c.x,
+          y: c.y,
+          label: c.buried ? '[E] Dig Up Treasure' : '[E] Open Treasure Chest',
+          sublabel: c.hasRelic ? 'Contains Ancient Relic' : undefined,
+        };
+      }
+    }
+
+    // Nearest ripe farm
+    for (const s of this.structures.values()) {
+      if (s.kind === 'farm' && s.readyFood && s.readyFood > 0) {
+        if (Math.hypot(s.x - this.px, s.y - this.py) < 88) {
+          return {
+            x: s.x,
+            y: s.y,
+            label: `[E] Harvest +${s.readyFood} Berries`,
+          };
+        }
+      }
+    }
+
+    // Nearest upgradable/repairable/cozy structure
+    if (this.activity !== 'active') return null;
+
+    const near = this.findNearestStructure(118);
+    if (near) {
+      const recipe = STRUCTURE_RECIPES[near.kind];
+      const name = recipe.levelNames[near.level - 1];
+      if (near.kind === 'campfire') {
+        return {
+          x: near.x,
+          y: near.y,
+          label: `[R] Sit Behind ${name}`,
+          sublabel: near.level < 3 ? `[U] Upgrade to Lv ${near.level + 1}` : 'Warm up & roast food',
+        };
+      }
+      if (near.kind === 'house') {
+        return {
+          x: near.x,
+          y: near.y,
+          label: `[R] Rest Inside ${name}`,
+          sublabel: near.level < 3 ? `[U] Upgrade to Lv ${near.level + 1}` : 'Safe shelter & sleep till dawn',
+        };
+      }
+      if (near.hp < near.maxHp) {
+        return {
+          x: near.x,
+          y: near.y,
+          label: `[E] Repair ${name} (2 Wood)`,
+          sublabel: near.level < 3 ? `[U] Upgrade to Lv ${near.level + 1}` : undefined,
+        };
+      }
+      if (near.level !== 3) {
+        const nextIdx: 1 | 2 = near.level === 1 ? 1 : 2;
+        const cost = recipe.costs[nextIdx];
+        const costStr = Object.entries(cost)
+          .map(([k, v]) => `${v} ${k}`)
+          .join(' · ');
+        return {
+          x: near.x,
+          y: near.y,
+          label: `[U] Upgrade ${name} → Lv ${near.level + 1}`,
+          sublabel: costStr,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  private findNearestStructure(maxDist: number): Structure | null {
+    let best: Structure | null = null;
+    let bestDist = maxDist;
+    for (const s of this.structures.values()) {
+      const d = Math.hypot(s.x - this.px, s.y - this.py);
+      if (d < bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  private getShelterStatus(): { sheltered: boolean; nearFire: boolean } {
+    let sheltered = false;
+    let nearFire = false;
+    for (const s of this.structures.values()) {
+      const d = Math.hypot(s.x - this.px, s.y - this.py);
+      if (s.kind === 'house' && d < 165 + s.level * 30) sheltered = true;
+      if (s.kind === 'campfire' && d < 170 + s.level * 45) nearFire = true;
+    }
+    return { sheltered, nearFire };
+  }
+
+  private spawnBurst(x: number, y: number, color: string, count: number): void {
+    for (let i = 0; i < count; i++) {
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 120;
+      const life = 0.32 + Math.random() * 0.34;
+      this.particles.push({
+        x,
+        y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life,
+        maxLife: life,
+        size: 3 + Math.random() * 3.5,
+        color,
+      });
+    }
+  }
+
+  private addFloatingText(
+    x: number,
+    y: number,
+    text: string,
+    color: string,
+    scale = 1
+  ): void {
+    this.floatingTexts.push({
+      x,
+      y,
+      vy: -36,
+      text,
+      color,
+      life: 1.05,
+      maxLife: 1.05,
+      scale,
+    });
+  }
+
+  private pushToast(title: string, detail: string | undefined, accent: string): void {
+    this.callbacks.onToast({
+      id: `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      detail,
+      accent,
+    });
+  }
+
+  private saveSoloProgress(): void {
+    if (this.mode !== 'solo') return;
+    try {
+      const data: SoloSaveData = {
+        seed: this.seed,
+        playerName: this.playerName,
+        playerColor: this.playerColor,
+        x: Math.round(this.px),
+        y: Math.round(this.py),
+        hp: Math.round(this.hp),
+        hunger: Math.round(this.hunger),
+        dayNumber: this.dayNumber,
+        timeOfDay: this.timeOfDay,
+        inventory: this.inventory,
+        gear: this.gear,
+        discoveredLandmarks: Array.from(this.discoveredLandmarks),
+        structures: Array.from(this.structures.values()),
+        openedChestIds: Array.from(this.chests.values())
+          .filter((c) => c.opened)
+          .map((c) => c.id),
+        stats: this.stats,
+      };
+      localStorage.setItem(SOLO_SAVE_KEY, JSON.stringify(data));
+    } catch {
+      // ignore quota errors
+    }
+  }
+
+  private pushHudSnapshot(force: boolean): void {
+    if (!force && !this.running) return;
+
+    const { sheltered, nearFire } = this.getShelterStatus();
+    const biome = getBiomeAt(this.px, this.py, this.seed);
+    const biomeLabels: Record<typeof biome, string> = {
+      deep_water: 'Deep Ocean',
+      shallow_water: 'Turquoise Lagoon',
+      sand: 'Sunlit Beach',
+      grass: 'Coastal Meadow',
+      jungle: 'Emerald Jungle',
+      ruins: 'Sun Temple Ruins',
+      crystal: 'Crystal Ridge',
+      volcano: 'Obsidian Caldera',
+    };
+
+    const nearStruct = this.findNearestStructure(108);
+    let nearbyStructure: NearbyStructureInfo | null = null;
+    if (nearStruct) {
+      const recipe = STRUCTURE_RECIPES[nearStruct.kind];
+      const upgCost =
+        nearStruct.level === 1
+          ? recipe.costs[1]
+          : nearStruct.level === 2
+            ? recipe.costs[2]
+            : null;
+      nearbyStructure = {
+        id: nearStruct.id,
+        kind: nearStruct.kind,
+        name: recipe.levelNames[nearStruct.level - 1],
+        level: nearStruct.level,
+        hp: Math.round(nearStruct.hp),
+        maxHp: nearStruct.maxHp,
+        readyFood: nearStruct.readyFood ?? 0,
+        upgradeCost: upgCost,
+        canUpgrade: upgCost ? canAfford(this.inventory, upgCost) : false,
+        needsRepair: nearStruct.hp < nearStruct.maxHp,
+      };
+    }
+
+    let highestHouseLevel = 0;
+    let beaconLevel = 0;
+    for (const s of this.structures.values()) {
+      if (s.kind === 'house' && s.level > highestHouseLevel) highestHouseLevel = s.level;
+      if (s.kind === 'beacon' && s.level > beaconLevel) beaconLevel = s.level;
+    }
+
+    const chestsArr = Array.from(this.chests.values());
+    const chestsOpened = chestsArr.filter((c) => c.opened).length;
+
+    const onlinePlayers =
+      this.mode === 'multiplayer'
+        ? Array.from(this.remotePlayers.values()).map((p) => ({
+            id: p.id,
+            name: p.name,
+            color: p.color,
+            hp: Math.round(p.hp),
+            maxHp: p.maxHp,
+          }))
+        : [
+            {
+              id: this.localPlayerId,
+              name: this.playerName,
+              color: this.playerColor,
+              hp: Math.round(this.hp),
+              maxHp: this.maxHp,
+            },
+          ];
+
+    const score =
+      this.inventory.gold +
+      this.stats.structuresBuilt * 45 +
+      this.stats.enemiesDefeated * 30 +
+      this.discoveredLandmarks.size * 80 +
+      this.inventory.relics * 250;
+
+    this.callbacks.onHudUpdate({
+      mode: this.mode,
+      roomCode: this.roomCode,
+      connectionStatus: this.connectionStatus,
+      connectionError: this.connectionError,
+      playerName: this.playerName,
+      playerColor: this.playerColor,
+      hp: Math.round(this.hp),
+      maxHp: this.maxHp,
+      hunger: Math.round(this.hunger),
+      maxHunger: this.maxHunger,
+      stamina: Math.round(this.stamina),
+      maxStamina: this.maxStamina,
+      inventory: { ...this.inventory },
+      gear: { ...this.gear },
+      dayNumber: this.dayNumber,
+      timeOfDay: this.timeOfDay,
+      weather: this.weather,
+      sheltered,
+      nearFire,
+      currentBiome: biomeLabels[biome],
+      discoveredLandmarks: Array.from(this.discoveredLandmarks),
+      chestsOpened,
+      chestsTotal: chestsArr.length,
+      structuresCount: this.structures.size,
+      highestHouseLevel,
+      beaconLevel,
+      buildModeKind: this.buildModeKind,
+      nearbyStructure,
+      onlinePlayers,
+      playerX: this.px,
+      playerY: this.py,
+      activity: this.activity,
+      activityTargetName: this.activityTargetId
+        ? (() => {
+            const st = this.structures.get(this.activityTargetId!);
+            if (!st) return null;
+            return STRUCTURE_RECIPES[st.kind].levelNames[st.level - 1];
+          })()
+        : null,
+      canSleepToDawn:
+        this.mode === 'solo' &&
+        this.activity === 'resting_house' &&
+        (this.timeOfDay > 0.65 || this.timeOfDay < 0.25) &&
+        !this.sleepingToDawn,
+      victoryAchieved: this.victoryAchieved,
+      isDead: this.isDead,
+      score,
+      stats: { ...this.stats },
+    });
+  }
+}
