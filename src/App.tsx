@@ -186,6 +186,15 @@ export default function App() {
         ) {
           setScreen('PLAYING');
         }
+        if (
+          screenRef.current === 'VICTORY' &&
+          snapshot.mode === 'multiplayer' &&
+          snapshot.match &&
+          snapshot.match.phase !== 'ended'
+        ) {
+          setDrawer('none');
+          setScreen('PLAYING');
+        }
       },
       onToast: pushToast,
       onVictory: () => {
@@ -386,6 +395,20 @@ export default function App() {
     engineRef.current?.sendQuickPing(text);
   }, []);
 
+  const handleStartMatch = useCallback(() => {
+    engineRef.current?.requestStartMatch();
+  }, []);
+
+  const handleCycleSpectate = useCallback(() => {
+    engineRef.current?.cycleSpectateTarget();
+  }, []);
+
+  const handleRematch = useCallback(() => {
+    engineRef.current?.requestRematch();
+    setDrawer('none');
+    setScreen('PLAYING');
+  }, []);
+
   const handleTouchMove = useCallback((dx: number, dy: number) => {
     engineRef.current?.setTouchMove(dx, dy);
   }, []);
@@ -463,6 +486,8 @@ export default function App() {
           onRoastFood={handleRoastFood}
           onSleepUntilDawn={handleSleepUntilDawn}
           onQuickPing={handleQuickPing}
+          onStartMatch={handleStartMatch}
+          onCycleSpectate={handleCycleSpectate}
           onTouchMove={handleTouchMove}
           onTouchAttackHeld={handleTouchAttackHeld}
           onTouchDash={handleTouchDash}
@@ -503,6 +528,7 @@ export default function App() {
           hud={hud}
           onContinueEndless={handleContinueEndless}
           onPlayAgain={handleRestartSolo}
+          onRematch={handleRematch}
           onExitTitle={handleExitTitle}
         />
       )}

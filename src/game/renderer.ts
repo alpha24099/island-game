@@ -5,6 +5,7 @@ import {
   PlayerActivity,
   RemotePlayerState,
   ResourceNode,
+  StormZoneState,
   STRUCTURE_RECIPES,
   Structure,
   StructureKind,
@@ -55,6 +56,15 @@ export interface RenderState {
   cameraZoom: number;
   shakeX: number;
   shakeY: number;
+  isPvpActive?: boolean;
+  isSpectating?: boolean;
+  stormZone?: StormZoneState | null;
+  compassTarget?: {
+    x: number;
+    y: number;
+    label: string;
+    color: string;
+  } | null;
   localPlayer: {
     id: string;
     name: string;
@@ -328,6 +338,7 @@ export function renderGameWorld(
 
   for (const rp of state.remotePlayers) {
     if (rp.id === state.localPlayer.id) continue;
+    if (!rp.alive) continue;
     if (rp.activity === 'resting_house') continue; // Inside cabin!
     if (
       rp.x < viewLeft - pad ||
@@ -353,17 +364,20 @@ export function renderGameWorld(
           walkCycle: now * 0.008,
           swingProgress,
           isLocal: false,
-          isHurt: false,
+          isHurt: now < (rp.hitFlashUntil ?? 0),
           dashing: false,
           activity: rp.activity ?? 'active',
           now,
           pingText: rp.pingAt && now - rp.pingAt < 4500 ? rp.pingText : undefined,
+          hp: rp.hp,
+          maxHp: rp.maxHp,
+          isRival: Boolean(state.isPvpActive),
         }),
     });
   }
 
   const lp = state.localPlayer;
-  if (lp.activity !== 'resting_house') {
+  if (!state.isSpectating && lp.activity !== 'resting_house') {
     drawList.push({
       y: lp.y,
       draw: () =>
@@ -515,6 +529,44 @@ export function renderGameWorld(
     ctx.restore();
   }
 
+  // 13b. Battle Royale Shrinking Storm Zone Barrier (World Space)
+  if (state.stormZone && state.isPvpActive) {
+    const z = state.stormZone;
+    ctx.save();
+    // Danger purple/crimson storm overlay outside the safe circle
+    ctx.beginPath();
+    ctx.rect(-800, -800, WORLD_SIZE + 1600, WORLD_SIZE + 1600);
+    ctx.arc(z.centerX, z.centerY, Math.max(10, z.radius), 0, Math.PI * 2, true);
+    ctx.fillStyle = 'rgba(126, 34, 206, 0.28)';
+    ctx.fill('evenodd');
+
+    // Pulsing electric storm wall edge
+    const pulse = 0.72 + Math.sin(now * 0.006) * 0.25;
+    ctx.strokeStyle = `rgba(244, 63, 94, ${pulse.toFixed(3)})`;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(z.centerX, z.centerY, Math.max(10, z.radius), 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 228, 230, 0.85)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(z.centerX, z.centerY, Math.max(10, z.radius), 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Next Safe Zone target dashed ring
+    if (z.targetRadius < z.radius - 10) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([12, 10]);
+      ctx.beginPath();
+      ctx.arc(z.centerX, z.centerY, Math.max(10, z.targetRadius), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
   ctx.restore();
 
   // 14. Screen-space Golden Hour Sunset / Night + Dynamic Light Cutouts
@@ -622,6 +674,49 @@ export function renderGameWorld(
   if (state.lightningAlpha > 0.01) {
     ctx.fillStyle = `rgba(235, 245, 255, ${state.lightningAlpha.toFixed(3)})`;
     ctx.fillRect(0, 0, width, height);
+  }
+
+  // 17. Screen-space Directional Compass Arrow (Solo Relic/Beacon Endpoint OR Safe Zone Guide)
+  if (state.compassTarget) {
+    const ct = state.compassTarget;
+    const dx = ct.x - state.cameraX;
+    const dy = ct.y - state.cameraY;
+    const distWorld = Math.hypot(dx, dy);
+    if (distWorld > 210) {
+      const ang = Math.atan2(dy, dx);
+      const radiusX = Math.max(70, Math.min(width * 0.36, 220));
+      const radiusY = Math.max(65, Math.min(height * 0.32, 175));
+      const sx = width / 2 + Math.cos(ang) * radiusX;
+      const sy = height / 2 + Math.sin(ang) * radiusY;
+
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(ang);
+      ctx.fillStyle = ct.color;
+      ctx.strokeStyle = '#120e0a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(13, 0);
+      ctx.lineTo(-8, -8);
+      ctx.lineTo(-4, 0);
+      ctx.lineTo(-8, 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = '700 11px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(15, 12, 10, 0.88)';
+      const meters = Math.round(distWorld / 16);
+      const tag = `${ct.label} · ${meters}m`;
+      ctx.strokeText(tag, sx, sy + 20);
+      ctx.fillStyle = ct.color;
+      ctx.fillText(tag, sx, sy + 20);
+      ctx.restore();
+    }
   }
 }
 
@@ -1363,6 +1458,9 @@ function drawSurvivor(
     activity: PlayerActivity;
     now: number;
     pingText?: string;
+    hp?: number;
+    maxHp?: number;
+    isRival?: boolean;
   }
 ): void {
   const isSitting = p.activity === 'sitting_fire';
@@ -1505,16 +1603,25 @@ function drawSurvivor(
     }
   }
 
-  // Nameplate for teammates
+  // Nameplate & PvP Health Bar for remote survivors
   if (!p.isLocal) {
-    ctx.font = '600 11.5px "Plus Jakarta Sans", sans-serif';
+    ctx.font = '700 11.5px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3;
-    ctx.strokeStyle = 'rgba(15,12,10,0.85)';
+    ctx.strokeStyle = 'rgba(15,12,10,0.88)';
     const label = isSitting ? `${p.name} (Warming Up)` : p.name;
-    ctx.strokeText(label, 0, -32);
-    ctx.fillStyle = '#f8f2e8';
-    ctx.fillText(label, 0, -32);
+    const labelY = p.isRival ? -39 : -32;
+    ctx.strokeText(label, 0, labelY);
+    ctx.fillStyle = p.isRival ? '#fda4af' : '#f8f2e8';
+    ctx.fillText(label, 0, labelY);
+
+    if (p.isRival && p.hp !== undefined && p.maxHp) {
+      const pct = Math.max(0, Math.min(1, p.hp / p.maxHp));
+      ctx.fillStyle = 'rgba(15, 12, 10, 0.86)';
+      ctx.fillRect(-19, -34, 38, 6);
+      ctx.fillStyle = pct > 0.45 ? '#fb7185' : '#ef4444';
+      ctx.fillRect(-18, -33, 36 * pct, 4);
+    }
 
     if (p.pingText) {
       const tw = ctx.measureText(p.pingText).width + 14;
@@ -1522,11 +1629,11 @@ function drawSurvivor(
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.roundRect(-tw / 2, -62, tw, 22, 6);
+      ctx.roundRect(-tw / 2, -68, tw, 22, 6);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fff8eb';
-      ctx.fillText(p.pingText, 0, -47);
+      ctx.fillText(p.pingText, 0, -53);
     }
   }
 

@@ -1,12 +1,15 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Apple,
   ArrowUpCircle,
   BedDouble,
   Check,
   CloudLightning,
   CloudRain,
+  Compass,
   Copy,
+  Eye,
   Flame,
   Gamepad2,
   Hammer,
@@ -18,8 +21,10 @@ import {
   Minimize2,
   Moon,
   Pause,
+  Play,
   Shield,
   Sun,
+  Swords,
   Users,
   Volume2,
   VolumeX,
@@ -60,6 +65,8 @@ interface GameHudProps {
   onRoastFood: () => void;
   onSleepUntilDawn: () => void;
   onQuickPing: (text: string) => void;
+  onStartMatch: () => void;
+  onCycleSpectate: () => void;
   onTouchMove: (dx: number, dy: number) => void;
   onTouchAttackHeld: (held: boolean) => void;
   onTouchDash: () => void;
@@ -172,12 +179,114 @@ export const GameHud: React.FC<GameHudProps> = ({
   onRoastFood,
   onSleepUntilDawn,
   onQuickPing,
+  onStartMatch,
+  onCycleSpectate,
   onTouchMove,
   onTouchAttackHeld,
   onTouchDash,
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [showPingMenu, setShowPingMenu] = useState(false);
+
+  const match = hud.match;
+  const renderGoalOrMatchBanner = (compact: boolean) => {
+    if (hud.mode === 'multiplayer' && match) {
+      return (
+        <div className="pointer-events-auto flex flex-col items-center gap-1 max-w-full">
+          <div
+            className={`flex items-center flex-wrap justify-center gap-1.5 sm:gap-2 rounded-lg border shadow-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 ${
+              match.phase === 'active'
+                ? 'bg-[#201215]/95 border-[#fb7185]/45 text-[#ffe4e6]'
+                : 'bg-[#121c24]/95 border-[#38bdf8]/45 text-[#e0f2fe]'
+            }`}
+          >
+            <Swords
+              className={`w-3.5 h-3.5 shrink-0 ${
+                match.phase === 'active' ? 'text-[#fb7185]' : 'text-[#38bdf8]'
+              }`}
+            />
+            {match.phase === 'waiting' && (
+              <>
+                <span className="text-[11px] sm:text-xs font-display font-bold whitespace-nowrap">
+                  PvP Arena {hud.roomCode} · Waiting for Rivals ({match.totalPlayers})
+                </span>
+                <button
+                  type="button"
+                  onClick={copyRoomInvite}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedCode ? 'Copied!' : 'Invite'}</span>
+                </button>
+              </>
+            )}
+
+            {match.phase === 'countdown' && (
+              <>
+                <span className="text-[11px] sm:text-xs font-display font-bold whitespace-nowrap">
+                  Battle in {match.countdownSec}s · {match.totalPlayers} Survivors
+                </span>
+                <button
+                  type="button"
+                  onClick={onStartMatch}
+                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#f5b841] hover:bg-[#fbca5c] text-[#171108] text-[10px] sm:text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Start Now</span>
+                </button>
+              </>
+            )}
+
+            {match.phase === 'active' && (
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs font-mono-num font-bold whitespace-nowrap">
+                <span className="text-[#fda4af]">
+                  Alive {match.aliveCount}/{match.totalPlayers}
+                </span>
+                <span className="text-[#f5e6cc]/35" aria-hidden="true">·</span>
+                <span className="text-[#f5b841]">Kills {hud.localKills}</span>
+                {!compact && (
+                  <>
+                    <span className="text-[#f5e6cc]/35" aria-hidden="true">·</span>
+                    <span className="text-[#c084fc]">
+                      Zone {match.zone.phase}{' '}
+                      {match.zone.radius > match.zone.targetRadius + 8 ? '(Shrinking)' : ''}
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {hud.outsideSafeZone && !hud.isSpectating && match.phase === 'active' && (
+            <div className="flex items-center gap-1.5 bg-[#450a0a]/95 border border-[#f87171]/70 rounded-lg px-3 py-1 text-[11px] sm:text-xs font-bold text-[#fee2e2] shadow-lg">
+              <AlertTriangle className="w-3.5 h-3.5 text-[#fca5a5] shrink-0" />
+              <span>
+                OUTSIDE SAFE ZONE! Move inside (-{match.zone.damagePerSec} HP/s)
+              </span>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (hud.mode === 'solo' && hud.soloGoalText) {
+      return (
+        <button
+          type="button"
+          onClick={onOpenMap}
+          title="Open Island Map to locate Ancient Relics & Sun Beacon"
+          className="pointer-events-auto flex items-center gap-1.5 bg-[#15120f]/92 hover:bg-[#1f1a14] border border-[#f5b841]/40 rounded-lg px-2.5 py-1 sm:px-3.5 sm:py-1.5 shadow-md transition-colors cursor-pointer max-w-[92vw]"
+        >
+          <Compass className="w-3.5 h-3.5 text-[#f5b841] shrink-0" />
+          <span className="text-[10px] sm:text-xs font-display font-bold text-[#fde68a] truncate">
+            {hud.soloGoalText}
+          </span>
+        </button>
+      );
+    }
+
+    return null;
+  };
 
   const isNight = hud.timeOfDay < 0.22 || hud.timeOfDay > 0.78;
   const hpPct = Math.max(0, Math.min(100, (hud.hp / hud.maxHp) * 100));
@@ -288,6 +397,9 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </span>
               </div>
             </div>
+
+            {/* Desktop Goal / PvP Battle Royale Match Banner */}
+            {renderGoalOrMatchBanner(false)}
 
             {/* Desktop Toasts */}
             <div className="flex flex-col items-center gap-1.5">
@@ -415,6 +527,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
+          {/* Mobile Goal / PvP Battle Royale Match Banner */}
+          {renderGoalOrMatchBanner(true)}
+
           {toasts.length > 0 && (
             <div className="flex flex-col items-center gap-1 max-w-[92vw]">
               {toasts.slice(-1).map((t) => (
@@ -434,252 +549,278 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* BOTTOM AREA: Context Action Card + Mobile Touch Controls + Scrollable Build Dock */}
-      <div className="flex flex-col items-center gap-1.5 sm:gap-2 w-full">
-        {/* Active Sitting Behind Bonfire OR Resting Inside Cabin Bar */}
-        {hud.activity !== 'active' && (
-          <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 sm:gap-3 bg-[#15120f]/95 border border-[#f5b841]/55 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 shadow-2xl max-w-full">
-            <div className="flex items-center gap-2">
-              {hud.activity === 'sitting_fire' ? (
-                <Flame className="w-4 h-4 text-[#fb923c] shrink-0" />
-              ) : (
-                <BedDouble className="w-4 h-4 text-[#f5b841] shrink-0" />
-              )}
+      {/* BOTTOM AREA: Spectator Bar OR Context Action Card + Mobile Touch Controls + Scrollable Build Dock */}
+      {hud.isSpectating ? (
+        <div className="flex flex-col items-center gap-2 w-full pb-2">
+          <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-3 bg-[#15120f]/95 border border-[#38bdf8]/50 rounded-xl px-4 py-2.5 shadow-2xl max-w-[94vw]">
+            <div className="flex items-center gap-2.5">
+              <Eye className="w-4 h-4 text-[#38bdf8] shrink-0" />
               <div>
-                <div className="text-xs font-display font-bold text-[#fff6e5]">
-                  {hud.activity === 'sitting_fire'
-                    ? `Sitting Behind ${hud.activityTargetName ?? 'Bonfire'}`
-                    : `Resting Inside ${hud.activityTargetName ?? 'Your Cabin'}`}
+                <div className="text-xs sm:text-sm font-display font-bold text-[#fff6e5]">
+                  Eliminated · Spectating {hud.spectateTargetName ?? 'Island Survivors'}
                 </div>
-                <div className="text-[10px] sm:text-[11px] text-[#cfc2ad] hidden sm:block">
-                  {hud.activity === 'sitting_fire'
-                    ? 'Warm firelight · Recovering HP & Stamina'
-                    : 'Safe from Island Dakats & storms · Rapidly healing'}
+                <div className="text-[10px] sm:text-xs text-[#b8c4ce] font-mono-num">
+                  {hud.match?.aliveCount ?? 0} Survivors Alive · Your Kills: {hud.localKills}
                 </div>
               </div>
             </div>
-
-            {hud.activity === 'sitting_fire' && (
-              <button
-                type="button"
-                disabled={hud.inventory.food <= 0}
-                onClick={onRoastFood}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#fb923c] hover:bg-[#fdba74] disabled:opacity-40 text-[#1b1008] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                <span>Roast (+38 HP)</span>
-              </button>
-            )}
-
-            {hud.canSleepToDawn && (
-              <button
-                type="button"
-                onClick={onSleepUntilDawn}
-                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#6366f1] hover:bg-[#818cf8] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Moon className="w-3.5 h-3.5" />
-                <span>Sleep to Dawn</span>
-              </button>
-            )}
-
             <button
               type="button"
-              onClick={onToggleRestOrSit}
-              className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#2a241e] hover:bg-[#3a3128] text-[#f5efe6] text-xs font-semibold border border-[#f5e6cc]/16 transition-colors cursor-pointer whitespace-nowrap"
+              onClick={onCycleSpectate}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{hud.activity === 'sitting_fire' ? 'Stand Up' : 'Step Outside'}</span>
+              <Users className="w-3.5 h-3.5" />
+              <span>Switch Survivor</span>
             </button>
           </div>
-        )}
-
-        {/* Nearby Structure Context Action / Upgrade / Repair Card */}
-        {hud.activity === 'active' && hud.nearbyStructure && (
-          <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 bg-[#15120f]/95 border border-[#f5b841]/45 rounded-xl px-3 py-1.5 sm:px-4 sm:py-2 shadow-xl max-w-full">
-            <div className="min-w-0">
-              <div className="text-[11px] sm:text-xs font-display font-bold text-[#fff6e5] truncate">
-                {hud.nearbyStructure.name} · Lv {hud.nearbyStructure.level}
-              </div>
-              <div className="text-[10px] sm:text-[11px] text-[#c7baa5] font-mono-num">
-                HP {hud.nearbyStructure.hp}/{hud.nearbyStructure.maxHp}
-                {hud.nearbyStructure.upgradeCost
-                  ? ` · Next: ${formatCostShort(hud.nearbyStructure.upgradeCost)}`
-                  : ' · Max'}
-              </div>
-            </div>
-
-            {hud.nearbyStructure.kind === 'campfire' && (
-              <button
-                type="button"
-                onClick={onToggleRestOrSit}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Flame className="w-3.5 h-3.5" />
-                <span>Sit</span>
-              </button>
-            )}
-
-            {hud.nearbyStructure.kind === 'house' && (
-              <button
-                type="button"
-                onClick={onToggleRestOrSit}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <BedDouble className="w-3.5 h-3.5" />
-                <span>Rest</span>
-              </button>
-            )}
-
-            {hud.nearbyStructure.needsRepair && (
-              <button
-                type="button"
-                onClick={onRepairNearby}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#243b30] hover:bg-[#2d4d3e] text-[#a7f3d0] text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                <span>Repair</span>
-              </button>
-            )}
-
-            {hud.nearbyStructure.upgradeCost && (
-              <button
-                type="button"
-                disabled={!hud.nearbyStructure.canUpgrade}
-                onClick={onUpgradeNearby}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#f5b841] hover:bg-[#fbca5c] disabled:opacity-40 text-[#18120a] text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
-              >
-                <ArrowUpCircle className="w-3.5 h-3.5" />
-                <span>Upgrade</span>
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Active Build Mode Hint Banner with instant Place button for touch */}
-        {hud.buildModeKind && (
-          <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 bg-[#15120f]/95 border border-[#34d399]/55 rounded-lg px-3 py-1.5 text-[11px] sm:text-xs text-[#d1fae5] max-w-full">
-            <span>
-              Placing <strong>{STRUCTURE_RECIPES[hud.buildModeKind].name}</strong>
-              <span className="hidden sm:inline"> — Tap or click land to build</span>
-            </span>
-            <button
-              type="button"
-              onClick={onPlaceBuild}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#10b981] hover:bg-[#34d399] text-[#052e16] font-bold cursor-pointer whitespace-nowrap"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Place Here</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onSelectBuild(null)}
-              className="px-2.5 py-1 rounded bg-[#27201b] hover:bg-[#3a2f27] text-[#f5efe6] font-semibold cursor-pointer whitespace-nowrap"
-            >
-              Cancel
-            </button>
-          </div>
-        )}
-
-        {/* Mobile Touch Controls (Joystick + Thumb Action Cluster) */}
-        {showTouchControls && !hasModalOpen && (
-          <TouchControls
-            hud={hud}
-            onMove={onTouchMove}
-            onAttackHeld={onTouchAttackHeld}
-            onDash={onTouchDash}
-            onInteract={onInteract}
-            onPlaceBuild={onPlaceBuild}
-            onToggleRestOrSit={onToggleRestOrSit}
-          />
-        )}
-
-        {/* Main Bottom Build & Quick Action Dock (horizontally scrollable on narrow mobile screens) */}
-        <div className="pointer-events-auto relative max-w-full bg-[#15120f]/94 border border-[#f5e6cc]/18 rounded-xl p-1.5 sm:p-2 shadow-xl">
-          <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap sm:justify-center max-w-[calc(100vw-1rem)]">
-            {/* 6 Structure Build Slots */}
-            {STRUCTURE_ORDER.map((kind) => {
-              const recipe = STRUCTURE_RECIPES[kind];
-              const affordable = canAfford(hud.inventory, recipe.costs[0]);
-              const active = hud.buildModeKind === kind;
-              return (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => onSelectBuild(kind)}
-                  title={`${recipe.name}: ${recipe.description}`}
-                  className={`flex flex-col items-start px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg border text-left transition-all cursor-pointer shrink-0 min-w-[68px] sm:min-w-[78px] ${
-                    active
-                      ? 'bg-[#2a2318] border-[#f5b841] text-[#fff6e5]'
-                      : affordable
-                        ? 'bg-[#1d1814] border-[#f5e6cc]/14 text-[#f5efe6] hover:border-[#f5b841]/60'
-                        : 'bg-[#161310] border-[#f5e6cc]/8 text-[#7e7568] opacity-75 hover:opacity-100'
-                  }`}
-                >
-                  <div className="flex items-center justify-between w-full gap-1">
-                    <span className="text-[10px] sm:text-[11px] font-display font-bold whitespace-nowrap">
-                      {recipe.name}
-                    </span>
-                    <span className="hidden sm:inline text-[10px] font-mono-num text-[#a39684]">
-                      {recipe.hotkey}
-                    </span>
+        </div>
+      ) : (
+        <div className="flex flex-col items-center gap-1.5 sm:gap-2 w-full">
+          {/* Active Sitting Behind Bonfire OR Resting Inside Cabin Bar */}
+          {hud.activity !== 'active' && (
+            <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 sm:gap-3 bg-[#15120f]/95 border border-[#f5b841]/55 rounded-xl px-3 py-2 sm:px-4 sm:py-2.5 shadow-2xl max-w-full">
+              <div className="flex items-center gap-2">
+                {hud.activity === 'sitting_fire' ? (
+                  <Flame className="w-4 h-4 text-[#fb923c] shrink-0" />
+                ) : (
+                  <BedDouble className="w-4 h-4 text-[#f5b841] shrink-0" />
+                )}
+                <div>
+                  <div className="text-xs font-display font-bold text-[#fff6e5]">
+                    {hud.activity === 'sitting_fire'
+                      ? `Sitting Behind ${hud.activityTargetName ?? 'Bonfire'}`
+                      : `Resting Inside ${hud.activityTargetName ?? 'Your Cabin'}`}
                   </div>
-                  <span className="text-[9px] sm:text-[10px] font-mono-num text-[#b8aa96] whitespace-nowrap">
-                    {formatCostShort(recipe.costs[0])}
-                  </span>
-                </button>
-              );
-            })}
+                  <div className="text-[10px] sm:text-[11px] text-[#cfc2ad] hidden sm:block">
+                    {hud.activity === 'sitting_fire'
+                      ? 'Warm firelight · Recovering HP & Stamina'
+                      : 'Safe from Island Dakats & storms · Rapidly healing'}
+                  </div>
+                </div>
+              </div>
 
-            <div className="h-7 w-px bg-[#f5e6cc]/15 mx-0.5 shrink-0" aria-hidden="true" />
-
-            {/* Quick Actions: Eat Food, Craft Gear, Multiplayer Ping */}
-            <button
-              type="button"
-              onClick={onEatFood}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#1a2e22] hover:bg-[#23402e] border border-[#4ade80]/30 text-[11px] sm:text-xs font-semibold text-[#bbf7d0] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Apple className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#4ade80]" />
-              <span>Eat</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenCraft}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#282017] hover:bg-[#382d1f] border border-[#f5b841]/35 text-[11px] sm:text-xs font-semibold text-[#fde68a] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Hammer className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#f5b841]" />
-              <span>Craft</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowPingMenu((v) => !v)}
-              className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#182630] hover:bg-[#213544] border border-[#38bdf8]/35 text-[11px] sm:text-xs font-semibold text-[#bae6fd] transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#38bdf8]" />
-              <span>Ping</span>
-            </button>
-          </div>
-
-          {showPingMenu && (
-            <div className="absolute bottom-full right-2 mb-2 bg-[#15120f] border border-[#f5e6cc]/20 rounded-xl p-1.5 shadow-2xl flex flex-col gap-1 min-w-[150px] z-30">
-              {QUICK_PINGS.map((msg) => (
+              {hud.activity === 'sitting_fire' && (
                 <button
-                  key={msg}
                   type="button"
-                  onClick={() => {
-                    onQuickPing(msg);
-                    setShowPingMenu(false);
-                  }}
-                  className="px-3 py-1.5 rounded-lg text-left text-xs font-medium text-[#f5efe6] hover:bg-[#242f38] transition-colors cursor-pointer whitespace-nowrap"
+                  disabled={hud.inventory.food <= 0}
+                  onClick={onRoastFood}
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#fb923c] hover:bg-[#fdba74] disabled:opacity-40 text-[#1b1008] text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  {msg}
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Roast (+38 HP)</span>
                 </button>
-              ))}
+              )}
+
+              {hud.canSleepToDawn && (
+                <button
+                  type="button"
+                  onClick={onSleepUntilDawn}
+                  className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#6366f1] hover:bg-[#818cf8] text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Moon className="w-3.5 h-3.5" />
+                  <span>Sleep to Dawn</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onToggleRestOrSit}
+                className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-[#2a241e] hover:bg-[#3a3128] text-[#f5efe6] text-xs font-semibold border border-[#f5e6cc]/16 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{hud.activity === 'sitting_fire' ? 'Stand Up' : 'Step Outside'}</span>
+              </button>
             </div>
           )}
+
+          {/* Nearby Structure Context Action / Upgrade / Repair Card */}
+          {hud.activity === 'active' && hud.nearbyStructure && (
+            <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 bg-[#15120f]/95 border border-[#f5b841]/45 rounded-xl px-3 py-1.5 sm:px-4 sm:py-2 shadow-xl max-w-full">
+              <div className="min-w-0">
+                <div className="text-[11px] sm:text-xs font-display font-bold text-[#fff6e5] truncate">
+                  {hud.nearbyStructure.name} · Lv {hud.nearbyStructure.level}
+                </div>
+                <div className="text-[10px] sm:text-[11px] text-[#c7baa5] font-mono-num">
+                  HP {hud.nearbyStructure.hp}/{hud.nearbyStructure.maxHp}
+                  {hud.nearbyStructure.upgradeCost
+                    ? ` · Next: ${formatCostShort(hud.nearbyStructure.upgradeCost)}`
+                    : ' · Max'}
+                </div>
+              </div>
+
+              {hud.nearbyStructure.kind === 'campfire' && (
+                <button
+                  type="button"
+                  onClick={onToggleRestOrSit}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#ea580c] hover:bg-[#f97316] text-white text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  <span>Sit</span>
+                </button>
+              )}
+
+              {hud.nearbyStructure.kind === 'house' && (
+                <button
+                  type="button"
+                  onClick={onToggleRestOrSit}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <BedDouble className="w-3.5 h-3.5" />
+                  <span>Rest</span>
+                </button>
+              )}
+
+              {hud.nearbyStructure.needsRepair && (
+                <button
+                  type="button"
+                  onClick={onRepairNearby}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#243b30] hover:bg-[#2d4d3e] text-[#a7f3d0] text-[11px] sm:text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  <span>Repair</span>
+                </button>
+              )}
+
+              {hud.nearbyStructure.upgradeCost && (
+                <button
+                  type="button"
+                  disabled={!hud.nearbyStructure.canUpgrade}
+                  onClick={onUpgradeNearby}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#f5b841] hover:bg-[#fbca5c] disabled:opacity-40 text-[#18120a] text-[11px] sm:text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  <span>Upgrade</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Active Build Mode Hint Banner with instant Place button for touch */}
+          {hud.buildModeKind && (
+            <div className="pointer-events-auto flex items-center flex-wrap justify-center gap-2 bg-[#15120f]/95 border border-[#34d399]/55 rounded-lg px-3 py-1.5 text-[11px] sm:text-xs text-[#d1fae5] max-w-full">
+              <span>
+                Placing <strong>{STRUCTURE_RECIPES[hud.buildModeKind].name}</strong>
+                <span className="hidden sm:inline"> — Tap or click land to build</span>
+              </span>
+              <button
+                type="button"
+                onClick={onPlaceBuild}
+                className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#10b981] hover:bg-[#34d399] text-[#052e16] font-bold cursor-pointer whitespace-nowrap"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>Place Here</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectBuild(null)}
+                className="px-2.5 py-1 rounded bg-[#27201b] hover:bg-[#3a2f27] text-[#f5efe6] font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          {/* Mobile Touch Controls (Joystick + Thumb Action Cluster) */}
+          {showTouchControls && !hasModalOpen && (
+            <TouchControls
+              hud={hud}
+              onMove={onTouchMove}
+              onAttackHeld={onTouchAttackHeld}
+              onDash={onTouchDash}
+              onInteract={onInteract}
+              onPlaceBuild={onPlaceBuild}
+              onToggleRestOrSit={onToggleRestOrSit}
+            />
+          )}
+
+          {/* Main Bottom Build & Quick Action Dock (horizontally scrollable on narrow mobile screens) */}
+          <div className="pointer-events-auto relative max-w-full bg-[#15120f]/94 border border-[#f5e6cc]/18 rounded-xl p-1.5 sm:p-2 shadow-xl">
+            <div className="flex items-center gap-1.5 overflow-x-auto flex-nowrap sm:flex-wrap sm:justify-center max-w-[calc(100vw-1rem)]">
+              {/* 6 Structure Build Slots */}
+              {STRUCTURE_ORDER.map((kind) => {
+                const recipe = STRUCTURE_RECIPES[kind];
+                const affordable = canAfford(hud.inventory, recipe.costs[0]);
+                const active = hud.buildModeKind === kind;
+                return (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => onSelectBuild(kind)}
+                    title={`${recipe.name}: ${recipe.description}`}
+                    className={`flex flex-col items-start px-2 py-1 sm:px-2.5 sm:py-1.5 rounded-lg border text-left transition-all cursor-pointer shrink-0 min-w-[68px] sm:min-w-[78px] ${
+                      active
+                        ? 'bg-[#2a2318] border-[#f5b841] text-[#fff6e5]'
+                        : affordable
+                          ? 'bg-[#1d1814] border-[#f5e6cc]/14 text-[#f5efe6] hover:border-[#f5b841]/60'
+                          : 'bg-[#161310] border-[#f5e6cc]/8 text-[#7e7568] opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between w-full gap-1">
+                      <span className="text-[10px] sm:text-[11px] font-display font-bold whitespace-nowrap">
+                        {recipe.name}
+                      </span>
+                      <span className="hidden sm:inline text-[10px] font-mono-num text-[#a39684]">
+                        {recipe.hotkey}
+                      </span>
+                    </div>
+                    <span className="text-[9px] sm:text-[10px] font-mono-num text-[#b8aa96] whitespace-nowrap">
+                      {formatCostShort(recipe.costs[0])}
+                    </span>
+                  </button>
+                );
+              })}
+
+              <div className="h-7 w-px bg-[#f5e6cc]/15 mx-0.5 shrink-0" aria-hidden="true" />
+
+              {/* Quick Actions: Eat Food, Craft Gear, Multiplayer Ping */}
+              <button
+                type="button"
+                onClick={onEatFood}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#1a2e22] hover:bg-[#23402e] border border-[#4ade80]/30 text-[11px] sm:text-xs font-semibold text-[#bbf7d0] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Apple className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#4ade80]" />
+                <span>Eat</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenCraft}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#282017] hover:bg-[#382d1f] border border-[#f5b841]/35 text-[11px] sm:text-xs font-semibold text-[#fde68a] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Hammer className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#f5b841]" />
+                <span>Craft</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPingMenu((v) => !v)}
+                className="flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-lg bg-[#182630] hover:bg-[#213544] border border-[#38bdf8]/35 text-[11px] sm:text-xs font-semibold text-[#bae6fd] transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <MessageSquare className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#38bdf8]" />
+                <span>Ping</span>
+              </button>
+            </div>
+
+            {showPingMenu && (
+              <div className="absolute bottom-full right-2 mb-2 bg-[#15120f] border border-[#f5e6cc]/20 rounded-xl p-1.5 shadow-2xl flex flex-col gap-1 min-w-[150px] z-30">
+                {QUICK_PINGS.map((msg) => (
+                  <button
+                    key={msg}
+                    type="button"
+                    onClick={() => {
+                      onQuickPing(msg);
+                      setShowPingMenu(false);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-left text-xs font-medium text-[#f5efe6] hover:bg-[#242f38] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {msg}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

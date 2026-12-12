@@ -125,6 +125,39 @@ export interface PlayerGear {
 
 export type PlayerActivity = 'active' | 'sitting_fire' | 'resting_house';
 
+export type MatchPhase = 'waiting' | 'countdown' | 'active' | 'ended';
+
+export interface StormZoneState {
+  centerX: number;
+  centerY: number;
+  radius: number;
+  targetRadius: number;
+  phase: number;
+  damagePerSec: number;
+}
+
+export interface MatchLeaderboardEntry {
+  id: string;
+  name: string;
+  color: string;
+  kills: number;
+  alive: boolean;
+  placement: number;
+}
+
+export interface MatchState {
+  phase: MatchPhase;
+  countdownSec: number;
+  aliveCount: number;
+  totalPlayers: number;
+  zone: StormZoneState;
+  winnerId?: string;
+  winnerName?: string;
+  winnerColor?: string;
+  winnerKills?: number;
+  leaderboard?: MatchLeaderboardEntry[];
+}
+
 export interface RemotePlayerState {
   id: string;
   name: string;
@@ -137,6 +170,9 @@ export interface RemotePlayerState {
   toolTier: 1 | 2 | 3;
   hasLantern: boolean;
   swingAt: number;
+  alive: boolean;
+  kills: number;
+  hitFlashUntil?: number;
   activity?: PlayerActivity;
   pingText?: string;
   pingAt?: number;
@@ -462,6 +498,28 @@ export type ClientMessage =
       knockY: number;
     }
   | {
+      type: 'hit_player';
+      targetId: string;
+      damage: number;
+      knockX: number;
+      knockY: number;
+    }
+  | {
+      type: 'hit_structure';
+      structureId: string;
+      damage: number;
+    }
+  | {
+      type: 'start_match';
+    }
+  | {
+      type: 'rematch';
+    }
+  | {
+      type: 'report_death';
+      cause: string;
+    }
+  | {
       type: 'ping';
       text: string;
       x: number;
@@ -482,6 +540,7 @@ export type ServerMessage =
       chests: TreasureChest[];
       structures: Structure[];
       enemies: EnemyEntity[];
+      match: MatchState;
     }
   | {
       type: 'players_sync';
@@ -490,14 +549,59 @@ export type ServerMessage =
       timeOfDay: number;
       weather: WeatherType;
       enemies: EnemyEntity[];
+      match: MatchState;
     }
   | {
       type: 'player_joined';
       player: RemotePlayerState;
+      match: MatchState;
     }
   | {
       type: 'player_left';
       playerId: string;
+      match: MatchState;
+    }
+  | {
+      type: 'player_damaged';
+      targetId: string;
+      attackerId?: string;
+      attackerName?: string;
+      damage: number;
+      newHp: number;
+      knockX: number;
+      knockY: number;
+      source: 'player' | 'turret' | 'storm';
+    }
+  | {
+      type: 'player_eliminated';
+      victimId: string;
+      victimName: string;
+      killerId?: string;
+      killerName?: string;
+      cause: string;
+      aliveCount: number;
+      bounty?: Partial<Record<ResourceKey, number>>;
+    }
+  | {
+      type: 'match_started';
+      match: MatchState;
+    }
+  | {
+      type: 'match_ended';
+      match: MatchState;
+    }
+  | {
+      type: 'match_reset';
+      seed: number;
+      dayNumber: number;
+      timeOfDay: number;
+      weather: WeatherType;
+      players: RemotePlayerState[];
+      nodes: ResourceNode[];
+      chests: TreasureChest[];
+      structures: Structure[];
+      enemies: EnemyEntity[];
+      match: MatchState;
     }
   | {
       type: 'node_updated';

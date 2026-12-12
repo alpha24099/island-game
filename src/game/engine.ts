@@ -9,6 +9,7 @@ import {
   Inventory,
   LANDMARKS,
   LandmarkId,
+  MatchState,
   PingEvent,
   PlayerActivity,
   PlayerGear,
@@ -93,7 +94,22 @@ export interface HudSnapshot {
   beaconLevel: number;
   buildModeKind: StructureKind | null;
   nearbyStructure: NearbyStructureInfo | null;
-  onlinePlayers: Array<{ id: string; name: string; color: string; hp: number; maxHp: number }>;
+  onlinePlayers: Array<{
+    id: string;
+    name: string;
+    color: string;
+    hp: number;
+    maxHp: number;
+    alive: boolean;
+    kills: number;
+  }>;
+  localPlayerId: string;
+  match: MatchState | null;
+  localKills: number;
+  isSpectating: boolean;
+  spectateTargetName: string | null;
+  outsideSafeZone: boolean;
+  soloGoalText: string;
   playerX: number;
   playerY: number;
   activity: PlayerActivity;
@@ -168,14 +184,23 @@ export class SurvivalGameEngine {
   private running = false;
   private paused = false;
 
-  // World & networking
+  // World & networking (Dual Transport: WebSocket + Automatic HTTP/SSE Fallback)
   private mode: PlayMode = 'solo';
   private seed = 202642;
   private roomCode: string | null = null;
   private ws: WebSocket | null = null;
+  private sseSource: EventSource | null = null;
+  private transportMode: 'none' | 'ws' | 'sse' = 'none';
+  private wsFallbackTimer: number | null = null;
   private connectionStatus: ConnectionStatus = 'offline';
   private connectionError: string | null = null;
   private localPlayerId = 'local_player';
+
+  // Battle Royale PvP Match State
+  private match: MatchState | null = null;
+  private localKills = 0;
+  private isSpectating = false;
+  private spectateTargetId: string | null = null;
 
   // World entities
   private nodes: Map<string, ResourceNode> = new Map();
@@ -522,44 +547,168 @@ export class SurvivalGameEngine {
       treasuresFound: 0,
     };
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}/ws`;
-    const ws = new WebSocket(wsUrl);
-    this.ws = ws;
+    const normalizedRoom = requestedRoomCode?.trim().toUpperCase() || undefined;
+    let settled = false;
 
-    ws.onopen = () => {
-      const joinMsg: ClientMessage = {
-        type: 'join',
-        roomCode: requestedRoomCode?.trim().toUpperCase() || undefined,
-        playerName: this.playerName,
-        color: this.playerColor,
+    const triggerHttpFallback = () => {
+      if (settled || this.mode !== 'multiplayer') return;
+      settled = true;
+      if (this.wsFallbackTimer !== null) {
+        window.clearTimeout(this.wsFallbackTimer);
+        this.wsFallbackTimer = null;
+      }
+      if (this.ws) {
+        try {
+          this.ws.onopen = null;
+          this.ws.onmessage = null;
+          this.ws.onerror = null;
+          this.ws.onclose = null;
+          this.ws.close();
+        } catch {
+          // ignore
+        }
+        this.ws = null;
+      }
+      void this.connectViaHttpSse(normalizedRoom);
+    };
+
+    try {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/ws`;
+      const ws = new WebSocket(wsUrl);
+      this.ws = ws;
+      this.transportMode = 'ws';
+
+      // If WebSocket handshake doesn't open within 3.2s (e.g. mobile proxy), switch to HTTP+SSE seamlessly
+      this.wsFallbackTimer = window.setTimeout(() => {
+        if (!settled && this.connectionStatus === 'connecting') {
+          triggerHttpFallback();
+        }
+      }, 3200);
+
+      ws.onopen = () => {
+        if (settled) {
+          ws.close();
+          return;
+        }
+        const joinMsg: ClientMessage = {
+          type: 'join',
+          roomCode: normalizedRoom,
+          playerName: this.playerName,
+          color: this.playerColor,
+        };
+        ws.send(JSON.stringify(joinMsg));
       };
-      ws.send(JSON.stringify(joinMsg));
-    };
 
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(event.data) as ServerMessage;
-        this.handleServerMessage(msg);
-      } catch {
-        // ignore malformed packets
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data) as ServerMessage;
+          if (msg.type === 'welcome') {
+            settled = true;
+            if (this.wsFallbackTimer !== null) {
+              window.clearTimeout(this.wsFallbackTimer);
+              this.wsFallbackTimer = null;
+            }
+          }
+          void this.handleServerMessage(msg);
+        } catch {
+          // ignore malformed packets
+        }
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          triggerHttpFallback();
+        }
+      };
+
+      ws.onclose = () => {
+        if (!settled) {
+          triggerHttpFallback();
+          return;
+        }
+        if (this.mode === 'multiplayer' && this.connectionStatus === 'connected' && this.transportMode === 'ws') {
+          this.connectionStatus = 'error';
+          this.connectionError = 'Disconnected from island arena. Tap Retry to reconnect.';
+          this.pushHudSnapshot(true);
+        }
+      };
+    } catch {
+      triggerHttpFallback();
+    }
+
+    this.pushHudSnapshot(true);
+  }
+
+  private async connectViaHttpSse(requestedRoomCode?: string): Promise<void> {
+    try {
+      const resp = await fetch('/api/mp/join', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomCode: requestedRoomCode,
+          playerName: this.playerName,
+          color: this.playerColor,
+        }),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
       }
-    };
+      const welcome = (await resp.json()) as ServerMessage;
+      if (welcome.type !== 'welcome') {
+        throw new Error('Unexpected join payload');
+      }
+      this.transportMode = 'sse';
+      await this.handleServerMessage(welcome);
 
-    ws.onerror = () => {
+      const streamUrl = `/api/mp/stream?room=${encodeURIComponent(welcome.roomCode)}&playerId=${encodeURIComponent(welcome.playerId)}`;
+      const es = new EventSource(streamUrl);
+      this.sseSource = es;
+
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data) as ServerMessage;
+          void this.handleServerMessage(msg);
+        } catch {
+          // ignore
+        }
+      };
+
+      es.onerror = () => {
+        if (this.mode === 'multiplayer' && this.transportMode === 'sse' && es.readyState === EventSource.CLOSED) {
+          this.connectionStatus = 'error';
+          this.connectionError = 'Lost connection to arena server.';
+          this.pushHudSnapshot(true);
+        }
+      };
+    } catch {
+      this.transportMode = 'none';
       this.connectionStatus = 'error';
-      this.connectionError = 'Could not reach multiplayer server. Try Solo mode or retry.';
+      this.connectionError = 'Could not reach multiplayer server. Please check internet or try again.';
       this.pushHudSnapshot(true);
-    };
+    }
+  }
 
-    ws.onclose = () => {
-      if (this.mode === 'multiplayer' && this.connectionStatus === 'connected') {
-        this.connectionStatus = 'error';
-        this.connectionError = 'Disconnected from island room.';
-        this.pushHudSnapshot(true);
-      }
-    };
+  public requestStartMatch(): void {
+    if (this.mode === 'multiplayer') {
+      this.sendWs({ type: 'start_match' });
+    }
+  }
 
+  public requestRematch(): void {
+    if (this.mode === 'multiplayer') {
+      this.sendWs({ type: 'rematch' });
+    }
+  }
+
+  public cycleSpectateTarget(): void {
+    const aliveOthers = Array.from(this.remotePlayers.values()).filter(
+      (p) => p.alive && p.id !== this.localPlayerId
+    );
+    if (aliveOthers.length === 0) return;
+    const idx = aliveOthers.findIndex((p) => p.id === this.spectateTargetId);
+    const next = aliveOthers[(idx + 1) % aliveOthers.length];
+    this.spectateTargetId = next.id;
     this.pushHudSnapshot(true);
   }
 
@@ -572,6 +721,7 @@ export class SurvivalGameEngine {
         this.dayNumber = msg.dayNumber;
         this.timeOfDay = msg.timeOfDay;
         this.weather = msg.weather;
+        this.match = msg.match;
         this.connectionStatus = 'connected';
         this.connectionError = null;
 
@@ -587,8 +737,11 @@ export class SurvivalGameEngine {
         this.py = me?.y ?? sp.y;
         this.cameraX = this.px;
         this.cameraY = this.py;
-        this.hp = 100;
+        this.hp = me?.alive === false ? 0 : 100;
         this.hunger = 100;
+        this.localKills = me?.kills ?? 0;
+        this.isSpectating = me ? !me.alive : false;
+        this.isDead = this.isSpectating;
 
         const { buildTerrainCanvas } = await import('./terrainCache.ts');
         this.terrainCanvas = buildTerrainCanvas(msg.seed);
@@ -596,8 +749,10 @@ export class SurvivalGameEngine {
         this.recomputeMaxStats();
         this.startLoop();
         this.pushToast(
-          `Joined Island Room ${msg.roomCode}`,
-          'Share this Room Code so friends can join your island in real time!',
+          `Joined Survival Arena ${msg.roomCode}`,
+          this.isSpectating
+            ? 'Match already underway — spectating until next round!'
+            : 'Gather loot, build defenses & fight rivals! Last survivor wins!',
           '#38bdf8'
         );
         this.pushHudSnapshot(true);
@@ -607,13 +762,30 @@ export class SurvivalGameEngine {
         this.dayNumber = msg.dayNumber;
         this.timeOfDay = msg.timeOfDay;
         this.weather = msg.weather;
+        this.match = msg.match;
         this.remotePlayers = new Map(msg.players.map((p) => [p.id, p]));
         this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
+        const me = this.remotePlayers.get(this.localPlayerId);
+        if (me) {
+          this.localKills = me.kills;
+          if (!me.alive && !this.isSpectating) {
+            this.isSpectating = true;
+            this.isDead = true;
+            this.hp = 0;
+          }
+        }
         break;
       }
       case 'player_joined': {
         this.remotePlayers.set(msg.player.id, msg.player);
-        this.pushToast(`${msg.player.name} washed ashore!`, 'A friend joined your survival island.', msg.player.color);
+        this.match = msg.match;
+        this.pushToast(
+          `${msg.player.name} entered the arena!`,
+          msg.match.phase === 'countdown'
+            ? `Battle Royale starts in ${msg.match.countdownSec}s!`
+            : 'Prepare weapons & base — PvP survival!',
+          msg.player.color
+        );
         soundEngine.playPing();
         this.pushHudSnapshot(true);
         break;
@@ -622,9 +794,161 @@ export class SurvivalGameEngine {
         const gone = this.remotePlayers.get(msg.playerId);
         this.remotePlayers.delete(msg.playerId);
         this.remoteDisplayPos.delete(msg.playerId);
+        this.match = msg.match;
         if (gone) {
-          this.pushToast(`${gone.name} left the island`, undefined, '#94a3b8');
+          this.pushToast(`${gone.name} left the arena`, undefined, '#94a3b8');
         }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'player_damaged': {
+        const targetRemote = this.remotePlayers.get(msg.targetId);
+        if (targetRemote) {
+          targetRemote.hp = msg.newHp;
+          targetRemote.hitFlashUntil = Date.now() + 180;
+        }
+        if (msg.targetId === this.localPlayerId) {
+          if (this.activity !== 'active' && msg.source !== 'storm') {
+            this.exitActivity();
+          }
+          this.hp = msg.newHp;
+          this.hitFlashUntil = Date.now() + 190;
+          this.shakeMag = Math.max(this.shakeMag, msg.source === 'storm' ? 4 : 8.5);
+          this.pvx += msg.knockX;
+          this.pvy += msg.knockY;
+          soundEngine.playHurt();
+          this.spawnBurst(this.px, this.py, msg.source === 'storm' ? '#c084fc' : '#fb7185', 9);
+          this.addFloatingText(
+            this.px,
+            this.py - 30,
+            msg.source === 'storm' ? `-${msg.damage} STORM` : `-${msg.damage}`,
+            msg.source === 'storm' ? '#e879f9' : '#fb7185',
+            1.15
+          );
+          this.pushHudSnapshot(true);
+        } else if (targetRemote) {
+          this.spawnBurst(targetRemote.x, targetRemote.y, '#fb7185', 7);
+        }
+        break;
+      }
+      case 'player_eliminated': {
+        const victim = this.remotePlayers.get(msg.victimId);
+        if (victim) {
+          victim.alive = false;
+          victim.hp = 0;
+          this.spawnBurst(victim.x, victim.y, '#ef4444', 22);
+        }
+        if (msg.killerId === this.localPlayerId) {
+          this.localKills += 1;
+          this.stats.enemiesDefeated += 1;
+          this.hp = Math.min(this.maxHp, this.hp + 25);
+          soundEngine.playTreasure();
+          this.addFloatingText(this.px, this.py - 36, 'ELIMINATED! +25 HP', '#fde047', 1.25);
+          if (msg.bounty) {
+            let offset = 16;
+            for (const [k, v] of Object.entries(msg.bounty)) {
+              if (!v) continue;
+              this.grantResource(k as ResourceKey, v, this.px, this.py - offset);
+              offset += 16;
+            }
+          }
+        }
+        if (msg.victimId === this.localPlayerId) {
+          this.hp = 0;
+          this.isDead = true;
+          this.isSpectating = true;
+          this.activity = 'active';
+          this.buildModeKind = null;
+          this.heldKeys.clear();
+          this.mouseDown = false;
+          this.touchAttackHeld = false;
+          this.touchMoveX = 0;
+          this.touchMoveY = 0;
+          this.cycleSpectateTarget();
+          this.pushToast(
+            'You Were Eliminated!',
+            `Defeated by ${msg.cause}. Watching remaining ${msg.aliveCount} survivors...`,
+            '#ef4444'
+          );
+        } else {
+          this.pushToast(
+            msg.killerName
+              ? `${msg.killerName} eliminated ${msg.victimName}!`
+              : `${msg.victimName} fell to ${msg.cause}`,
+            `${msg.aliveCount} survivor${msg.aliveCount === 1 ? '' : 's'} remaining`,
+            '#fb7185'
+          );
+        }
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match_started': {
+        this.match = msg.match;
+        this.isSpectating = false;
+        this.isDead = false;
+        this.victoryAchieved = false;
+        this.victoryDismissed = false;
+        this.hp = this.maxHp;
+        soundEngine.playRaidHorn();
+        this.pushToast(
+          'BATTLE ROYALE BEGINS!',
+          'Fight rival survivors & stay inside the shrinking Safe Zone — Last one standing wins!',
+          '#ef4444'
+        );
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match_ended': {
+        this.match = msg.match;
+        this.victoryAchieved = true;
+        this.heldKeys.clear();
+        this.mouseDown = false;
+        this.touchAttackHeld = false;
+        soundEngine.playTreasure();
+        this.callbacks.onVictory();
+        this.pushHudSnapshot(true);
+        break;
+      }
+      case 'match_reset': {
+        this.seed = msg.seed;
+        this.dayNumber = msg.dayNumber;
+        this.timeOfDay = msg.timeOfDay;
+        this.weather = msg.weather;
+        this.match = msg.match;
+        this.nodes = new Map(msg.nodes.map((n) => [n.id, n]));
+        this.chests = new Map(msg.chests.map((c) => [c.id, c]));
+        this.structures = new Map(msg.structures.map((s) => [s.id, s]));
+        this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
+        this.remotePlayers = new Map(msg.players.map((p) => [p.id, p]));
+        this.remoteDisplayPos.clear();
+        this.inventory = createStarterInventory();
+        this.gear = { toolTier: 1, hasLantern: false, hasBackpack: false };
+        this.discoveredLandmarks = new Set(['castaway_cove']);
+        this.localKills = 0;
+        this.isSpectating = false;
+        this.isDead = false;
+        this.paused = false;
+        this.victoryAchieved = false;
+        this.victoryDismissed = false;
+        this.activity = 'active';
+        this.activityTargetId = null;
+        this.buildModeKind = null;
+        this.hp = 100;
+        this.maxHp = 100;
+        this.hunger = 100;
+        this.stamina = 100;
+
+        const me = this.remotePlayers.get(this.localPlayerId);
+        if (me) {
+          this.px = me.x;
+          this.py = me.y;
+          this.cameraX = me.x;
+          this.cameraY = me.y;
+        }
+
+        const { buildTerrainCanvas } = await import('./terrainCache.ts');
+        this.terrainCanvas = buildTerrainCanvas(msg.seed);
+        this.pushToast('New Battle Royale Round!', 'Fresh island generated — loot up & prepare to fight!', '#38bdf8');
         this.pushHudSnapshot(true);
         break;
       }
@@ -648,14 +972,9 @@ export class SurvivalGameEngine {
         if (msg.openerId === this.localPlayerId) {
           this.applyChestReward(msg.chest);
         } else {
-          // Friends share Ancient Relics & get a celebration bonus!
-          if (msg.chest.hasRelic) {
-            this.inventory.relics += 1;
-            this.checkVictory();
-          }
           this.pushToast(
-            `${msg.openerName} uncovered treasure!`,
-            msg.chest.hasRelic ? 'Your team gained an Ancient Island Relic!' : `+${msg.chest.goldAmount} Gold found`,
+            `${msg.openerName} looted a Treasure Chest!`,
+            'Hunt rivals to steal their advantage!',
             '#f5be3b'
           );
         }
@@ -667,7 +986,6 @@ export class SurvivalGameEngine {
           this.structures.set(msg.structure.id, msg.structure);
           this.spawnBurst(msg.structure.x, msg.structure.y, '#fde68a', 14);
           this.recomputeMaxStats();
-          this.checkVictory();
           this.pushHudSnapshot(true);
         }
         break;
@@ -675,7 +993,6 @@ export class SurvivalGameEngine {
       case 'structure_updated': {
         this.structures.set(msg.structure.id, msg.structure);
         this.recomputeMaxStats();
-        this.checkVictory();
         this.pushHudSnapshot(true);
         break;
       }
@@ -734,25 +1051,64 @@ export class SurvivalGameEngine {
   }
 
   private sendWs(msg: ClientMessage): void {
-    if (this.mode === 'multiplayer' && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    if (this.mode !== 'multiplayer') return;
+    if (this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
+    } else if (this.transportMode === 'sse' && this.roomCode && this.localPlayerId) {
+      void fetch('/api/mp/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          roomCode: this.roomCode,
+          playerId: this.localPlayerId,
+          msg,
+        }),
+      }).catch(() => {});
     }
   }
 
   private disconnectSocket(): void {
+    if (this.wsFallbackTimer !== null) {
+      window.clearTimeout(this.wsFallbackTimer);
+      this.wsFallbackTimer = null;
+    }
     if (this.ws) {
       try {
+        this.ws.onopen = null;
+        this.ws.onmessage = null;
+        this.ws.onerror = null;
+        this.ws.onclose = null;
         this.ws.close();
       } catch {
         // ignore
       }
       this.ws = null;
     }
+    if (this.sseSource) {
+      try {
+        this.sseSource.close();
+      } catch {
+        // ignore
+      }
+      this.sseSource = null;
+      if (this.roomCode && this.localPlayerId) {
+        void fetch('/api/mp/leave', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ roomCode: this.roomCode, playerId: this.localPlayerId }),
+        }).catch(() => {});
+      }
+    }
+    this.transportMode = 'none';
   }
 
   private resetTransientState(): void {
     this.paused = false;
     this.isDead = false;
+    this.isSpectating = false;
+    this.spectateTargetId = null;
+    this.match = null;
+    this.localKills = 0;
     this.victoryAchieved = false;
     this.victoryDismissed = false;
     this.buildModeKind = null;
@@ -762,6 +1118,9 @@ export class SurvivalGameEngine {
     this.pings = [];
     this.heldKeys.clear();
     this.mouseDown = false;
+    this.touchAttackHeld = false;
+    this.touchMoveX = 0;
+    this.touchMoveY = 0;
     this.remotePlayers.clear();
     this.remoteDisplayPos.clear();
     this.shakeMag = 0;
@@ -806,7 +1165,7 @@ export class SurvivalGameEngine {
       this.lastFrameTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-      if (!this.paused && !this.isDead) {
+      if (!this.paused && (!this.isDead || this.isSpectating)) {
         this.update(dt, now);
       }
       this.render(now);
@@ -1477,19 +1836,37 @@ export class SurvivalGameEngine {
   }
 
   private triggerSwing(autoTargetNearest: boolean): void {
-    if (this.swingCooldown > 0) return;
+    if (this.swingCooldown > 0 || this.isSpectating) return;
+
+    const pvpActive = this.mode === 'multiplayer' && this.match?.phase === 'active';
 
     if (autoTargetNearest) {
-      // Face nearest enemy or resource node within 95px for silky keyboard-only play
-      let bestDist = 98;
+      // Face nearest rival player (in PvP), enemy, or resource node within range
+      let bestDist = pvpActive ? 112 : 98;
       let targetX: number | null = null;
       let targetY: number | null = null;
-      for (const e of this.enemies.values()) {
-        const d = Math.hypot(e.x - this.px, e.y - this.py);
-        if (d < bestDist) {
-          bestDist = d;
-          targetX = e.x;
-          targetY = e.y;
+
+      if (pvpActive) {
+        for (const rp of this.remotePlayers.values()) {
+          if (rp.id === this.localPlayerId || !rp.alive) continue;
+          const d = Math.hypot(rp.x - this.px, rp.y - this.py);
+          if (d < bestDist) {
+            bestDist = d;
+            targetX = rp.x;
+            targetY = rp.y;
+          }
+        }
+      }
+
+      if (targetX === null) {
+        bestDist = 98;
+        for (const e of this.enemies.values()) {
+          const d = Math.hypot(e.x - this.px, e.y - this.py);
+          if (d < bestDist) {
+            bestDist = d;
+            targetX = e.x;
+            targetY = e.y;
+          }
         }
       }
       if (targetX === null) {
@@ -1519,9 +1896,57 @@ export class SurvivalGameEngine {
     const hitCenterX = this.px + Math.cos(this.facing) * 34;
     const hitCenterY = this.py + Math.sin(this.facing) * 34;
     const meleeDamage = this.gear.toolTier === 3 ? 44 : this.gear.toolTier === 2 ? 28 : 16;
+    const pvpDamage = this.gear.toolTier === 3 ? 34 : this.gear.toolTier === 2 ? 24 : 16;
     const harvestPower = this.gear.toolTier === 3 ? 45 : this.gear.toolTier === 2 ? 28 : 16;
 
     let hitSomething = false;
+
+    // 0. PvP Battle Royale: Strike Rival Survivors & Rival Structures!
+    if (pvpActive) {
+      for (const rp of this.remotePlayers.values()) {
+        if (rp.id === this.localPlayerId || !rp.alive) continue;
+        const disp = this.remoteDisplayPos.get(rp.id);
+        const rx = disp?.x ?? rp.x;
+        const ry = disp?.y ?? rp.y;
+        const dist = Math.hypot(rx - hitCenterX, ry - hitCenterY);
+        if (dist <= reach * 0.72 + 18) {
+          hitSomething = true;
+          const ang = Math.atan2(ry - this.py, rx - this.px);
+          const knockX = Math.cos(ang) * 210;
+          const knockY = Math.sin(ang) * 210;
+          soundEngine.playHitEnemy();
+          this.spawnBurst(rx, ry, '#fb7185', 11);
+          this.addFloatingText(rx, ry - 26, `-${pvpDamage}`, '#fde047', 1.15);
+          this.shakeMag = Math.max(this.shakeMag, 5.2);
+          this.sendWs({
+            type: 'hit_player',
+            targetId: rp.id,
+            damage: pvpDamage,
+            knockX,
+            knockY,
+          });
+        }
+      }
+
+      if (!hitSomething) {
+        for (const s of this.structures.values()) {
+          if (s.ownerId === this.localPlayerId) continue;
+          const dist = Math.hypot(s.x - hitCenterX, s.y - hitCenterY);
+          if (dist <= reach * 0.68 + s.radius) {
+            hitSomething = true;
+            soundEngine.playChop(true);
+            this.spawnBurst(s.x, s.y - 6, '#e2a76f', 8);
+            this.addFloatingText(s.x, s.y - 24, `-${pvpDamage}`, '#fca5a5', 1.0);
+            this.sendWs({
+              type: 'hit_structure',
+              structureId: s.id,
+              damage: pvpDamage,
+            });
+            break;
+          }
+        }
+      }
+    }
 
     // 1. Strike enemies in arc
     for (const enemy of Array.from(this.enemies.values())) {
@@ -1664,6 +2089,70 @@ export class SurvivalGameEngine {
   private update(dt: number, now: number): void {
     if (this.hitstopTimer > 0) {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    // Spectator Mode Update (when eliminated in Multiplayer Battle Royale)
+    if (this.isSpectating && this.mode === 'multiplayer') {
+      this.shakeMag = Math.max(0, this.shakeMag - dt * 22);
+      this.lightningAlpha = Math.max(0, this.lightningAlpha - dt * 2.4);
+      for (const rp of this.remotePlayers.values()) {
+        if (rp.id === this.localPlayerId) continue;
+        const cur = this.remoteDisplayPos.get(rp.id) ?? { x: rp.x, y: rp.y, facing: rp.facing };
+        const lerp = 1 - Math.exp(-12 * dt);
+        cur.x += (rp.x - cur.x) * lerp;
+        cur.y += (rp.y - cur.y) * lerp;
+        cur.facing = rp.facing;
+        this.remoteDisplayPos.set(rp.id, cur);
+      }
+
+      // Smoothly track living spectated survivor
+      let target = this.spectateTargetId ? this.remotePlayers.get(this.spectateTargetId) : undefined;
+      if (!target || !target.alive) {
+        const aliveList = Array.from(this.remotePlayers.values()).filter(
+          (p) => p.alive && p.id !== this.localPlayerId
+        );
+        target = aliveList[0];
+        this.spectateTargetId = target?.id ?? null;
+      }
+      if (target) {
+        const disp = this.remoteDisplayPos.get(target.id);
+        const tx = disp?.x ?? target.x;
+        const ty = disp?.y ?? target.y;
+        const camLerp = 1 - Math.exp(-7 * dt);
+        this.cameraX += (tx - this.cameraX) * camLerp;
+        this.cameraY += (ty - this.cameraY) * camLerp;
+      }
+      const baseZ = this.getBaseZoom();
+      this.cameraZoom += (baseZ - this.cameraZoom) * (1 - Math.exp(-5 * dt));
+
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const p = this.particles[i];
+        p.life -= dt;
+        if (p.life <= 0) this.particles.splice(i, 1);
+        else {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= 0.94;
+          p.vy *= 0.94;
+        }
+      }
+      for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+        const ft = this.floatingTexts[i];
+        ft.life -= dt;
+        if (ft.life <= 0) this.floatingTexts.splice(i, 1);
+        else ft.y += ft.vy * dt;
+      }
+      for (let i = this.projectiles.length - 1; i >= 0; i--) {
+        const pr = this.projectiles[i];
+        pr.progress += dt * 4.8;
+        if (pr.progress >= 1) this.projectiles.splice(i, 1);
+      }
+      this.pings = this.pings.filter((p) => now - p.createdAt < 6500);
+      if (now - this.lastHudPushAt > 120) {
+        this.lastHudPushAt = now;
+        this.pushHudSnapshot(false);
+      }
       return;
     }
 
@@ -1921,12 +2410,29 @@ export class SurvivalGameEngine {
 
     // Death check
     if (this.hp <= 0 && !this.isDead) {
-      this.isDead = true;
-      this.heldKeys.clear();
-      this.mouseDown = false;
-      this.callbacks.onGameOver();
-      this.pushHudSnapshot(true);
-      return;
+      if (this.mode === 'multiplayer') {
+        if (this.match?.phase === 'active') {
+          this.isDead = true;
+          this.isSpectating = true;
+          this.heldKeys.clear();
+          this.mouseDown = false;
+          this.touchAttackHeld = false;
+          this.sendWs({ type: 'report_death', cause: this.hunger <= 0 ? 'Starvation' : 'Island Wildlife' });
+          this.pushHudSnapshot(true);
+          return;
+        } else {
+          // Warmup lobby: auto-heal back up so players stay ready
+          this.hp = this.maxHp;
+          this.hunger = 80;
+        }
+      } else {
+        this.isDead = true;
+        this.heldKeys.clear();
+        this.mouseDown = false;
+        this.callbacks.onGameOver();
+        this.pushHudSnapshot(true);
+        return;
+      }
     }
 
     // 6. Update particles, floating texts, projectiles, pings
@@ -2256,7 +2762,9 @@ export class SurvivalGameEngine {
       );
     }
 
-    const interactPrompt = this.computeInteractPrompt();
+    const interactPrompt = this.isSpectating ? null : this.computeInteractPrompt();
+    const isPvpActive = this.mode === 'multiplayer' && this.match?.phase === 'active';
+    const compassTarget = this.computeCompassTarget();
 
     renderGameWorld(this.ctx, w, h, this.terrainCanvas, {
       now,
@@ -2268,6 +2776,10 @@ export class SurvivalGameEngine {
       cameraZoom: this.cameraZoom,
       shakeX,
       shakeY,
+      isPvpActive,
+      isSpectating: this.isSpectating,
+      stormZone: this.mode === 'multiplayer' ? this.match?.zone ?? null : null,
+      compassTarget,
       localPlayer: {
         id: this.localPlayerId,
         name: this.playerName,
@@ -2295,14 +2807,52 @@ export class SurvivalGameEngine {
       floatingTexts: this.floatingTexts,
       projectiles: this.projectiles,
       pings: this.pings,
-      buildGhost: this.buildModeKind
-        ? (() => {
-            const g = this.getBuildGhostPos();
-            return g ? { kind: this.buildModeKind, x: g.x, y: g.y, valid: g.valid } : null;
-          })()
-        : null,
+      buildGhost:
+        !this.isSpectating && this.buildModeKind
+          ? (() => {
+              const g = this.getBuildGhostPos();
+              return g ? { kind: this.buildModeKind, x: g.x, y: g.y, valid: g.valid } : null;
+            })()
+          : null,
       interactPrompt,
     });
+  }
+
+  private computeCompassTarget(): { x: number; y: number; label: string; color: string } | null {
+    // Multiplayer Active PvP: Guide survivor back inside Safe Zone if outside
+    if (this.mode === 'multiplayer' && this.match?.phase === 'active' && !this.isSpectating) {
+      const z = this.match.zone;
+      if (Math.hypot(this.px - z.centerX, this.py - z.centerY) > z.radius - 30) {
+        return { x: z.centerX, y: z.centerY, label: 'SAFE ZONE', color: '#f43f5e' };
+      }
+      return null;
+    }
+
+    // Solo Mode: Always guide player toward the endpoint (3 Ancient Relics -> Sun Beacon!)
+    if (this.mode === 'solo' && !this.victoryAchieved) {
+      if (this.inventory.relics < 3) {
+        let bestChest: TreasureChest | null = null;
+        let bestDist = Infinity;
+        for (const c of this.chests.values()) {
+          if (c.opened || !c.hasRelic) continue;
+          const d = Math.hypot(c.x - this.px, c.y - this.py);
+          if (d < bestDist) {
+            bestDist = d;
+            bestChest = c;
+          }
+        }
+        if (bestChest) {
+          return { x: bestChest.x, y: bestChest.y, label: 'ANCIENT RELIC', color: '#38bdf8' };
+        }
+      } else {
+        for (const s of this.structures.values()) {
+          if (s.kind === 'beacon') {
+            return { x: s.x, y: s.y, label: 'SUN BEACON', color: '#fde047' };
+          }
+        }
+      }
+    }
+    return null;
   }
 
   private computeInteractPrompt(): { x: number; y: number; label: string; sublabel?: string } | null {
@@ -2539,6 +3089,8 @@ export class SurvivalGameEngine {
             color: p.color,
             hp: Math.round(p.hp),
             maxHp: p.maxHp,
+            alive: p.alive,
+            kills: p.kills,
           }))
         : [
             {
@@ -2547,13 +3099,35 @@ export class SurvivalGameEngine {
               color: this.playerColor,
               hp: Math.round(this.hp),
               maxHp: this.maxHp,
+              alive: !this.isDead,
+              kills: this.localKills,
             },
           ];
+
+    const outsideSafeZone =
+      this.mode === 'multiplayer' &&
+      this.match?.phase === 'active' &&
+      !this.isSpectating &&
+      Math.hypot(this.px - this.match.zone.centerX, this.py - this.match.zone.centerY) >
+        this.match.zone.radius;
+
+    const spectateTargetName = this.spectateTargetId
+      ? this.remotePlayers.get(this.spectateTargetId)?.name ?? null
+      : null;
+
+    const soloGoalText = this.victoryAchieved
+      ? 'Island Mastered! Explore endlessly'
+      : this.inventory.relics >= 3
+        ? beaconLevel >= 1
+          ? 'Island Mastered!'
+          : '3/3 Relics Found — Build Sun Beacon (6) to Win!'
+        : `End Goal: Find ${this.inventory.relics}/3 Relics + Build Sun Beacon`;
 
     const score =
       this.inventory.gold +
       this.stats.structuresBuilt * 45 +
       this.stats.enemiesDefeated * 30 +
+      this.localKills * 150 +
       this.discoveredLandmarks.size * 80 +
       this.inventory.relics * 250;
 
@@ -2587,6 +3161,13 @@ export class SurvivalGameEngine {
       buildModeKind: this.buildModeKind,
       nearbyStructure,
       onlinePlayers,
+      localPlayerId: this.localPlayerId,
+      match: this.match ? { ...this.match, zone: { ...this.match.zone } } : null,
+      localKills: this.localKills,
+      isSpectating: this.isSpectating,
+      spectateTargetName,
+      outsideSafeZone,
+      soloGoalText,
       playerX: this.px,
       playerY: this.py,
       activity: this.activity,
@@ -2602,7 +3183,7 @@ export class SurvivalGameEngine {
         this.activity === 'resting_house' &&
         (this.timeOfDay > 0.65 || this.timeOfDay < 0.25) &&
         !this.sleepingToDawn,
-      canInteractLabel: this.getQuickInteractLabel(),
+      canInteractLabel: this.isSpectating ? null : this.getQuickInteractLabel(),
       victoryAchieved: this.victoryAchieved,
       isDead: this.isDead,
       score,

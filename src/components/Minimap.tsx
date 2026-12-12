@@ -38,6 +38,39 @@ export const Minimap: React.FC<MinimapProps> = ({
     const scale = size / WORLD_SIZE;
     const { chests, structures, remotePlayers } = engine.getMapEntities();
 
+    // Battle Royale Shrinking Storm Zone overlay on Minimap
+    if (hud.mode === 'multiplayer' && hud.match && hud.match.phase === 'active') {
+      const z = hud.match.zone;
+      const zx = z.centerX * scale;
+      const zy = z.centerY * scale;
+      const zr = z.radius * scale;
+      const ztr = z.targetRadius * scale;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, size, size);
+      ctx.arc(zx, zy, Math.max(2, zr), 0, Math.PI * 2, true);
+      ctx.fillStyle = 'rgba(139, 92, 246, 0.34)';
+      ctx.fill('evenodd');
+
+      // Current Storm Wall
+      ctx.strokeStyle = '#f43f5e';
+      ctx.lineWidth = size > 220 ? 2.2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(zx, zy, Math.max(2, zr), 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Next Safe Zone Target Circle
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(zx, zy, Math.max(2, ztr), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     // Landmarks
     for (const lm of LANDMARKS) {
       const lx = lm.x * scale;
@@ -78,26 +111,30 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.fillRect(sx - 2.5, sy - 2.5, 5, 5);
     }
 
-    // Unopened chests inside discovered landmarks
+    // Unopened chests (highlight Relic chests clearly so Solo endpoint is obvious!)
     for (const c of chests) {
       if (c.opened) continue;
-      if (!hud.discoveredLandmarks.includes(c.landmarkId)) continue;
+      if (!c.hasRelic && !hud.discoveredLandmarks.includes(c.landmarkId)) continue;
       const cx = c.x * scale;
       const cy = c.y * scale;
       ctx.fillStyle = c.hasRelic ? '#38bdf8' : '#fde047';
       ctx.beginPath();
-      ctx.arc(cx, cy, size > 220 ? 4.2 : 2.6, 0, Math.PI * 2);
+      ctx.arc(cx, cy, c.hasRelic ? (size > 220 ? 5.2 : 3.2) : size > 220 ? 4 : 2.4, 0, Math.PI * 2);
       ctx.fill();
+      if (c.hasRelic) {
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
     }
 
-    // Remote teammates
+    // Remote players (alive only; red outline in PvP!)
+    const isPvp = hud.mode === 'multiplayer' && hud.match?.phase === 'active';
     for (const rp of remotePlayers) {
-      if (rp.name === hud.playerName && Math.hypot(rp.x - hud.playerX, rp.y - hud.playerY) < 4) {
-        continue;
-      }
+      if (!rp.alive || rp.id === hud.localPlayerId) continue;
       const rx = rp.x * scale;
       const ry = rp.y * scale;
-      ctx.fillStyle = rp.color;
+      ctx.fillStyle = isPvp ? '#fb7185' : rp.color;
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.4;
       ctx.beginPath();
@@ -106,16 +143,18 @@ export const Minimap: React.FC<MinimapProps> = ({
       ctx.stroke();
     }
 
-    // Local player dot
-    const px = hud.playerX * scale;
-    const py = hud.playerY * scale;
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(px, py, size > 220 ? 5.8 : 3.8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
+    // Local player dot (hidden if eliminated/spectating)
+    if (!hud.isSpectating) {
+      const px = hud.playerX * scale;
+      const py = hud.playerY * scale;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(px, py, size > 220 ? 5.8 : 3.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
   }, [engine, hud, size]);
 
   return (

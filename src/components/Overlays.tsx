@@ -350,6 +350,7 @@ interface VictoryModalProps {
   hud: HudSnapshot;
   onContinueEndless: () => void;
   onPlayAgain: () => void;
+  onRematch: () => void;
   onExitTitle: () => void;
 }
 
@@ -357,8 +358,93 @@ export const VictoryModal: React.FC<VictoryModalProps> = ({
   hud,
   onContinueEndless,
   onPlayAgain,
+  onRematch,
   onExitTitle,
 }) => {
+  const isBattleRoyale = hud.mode === 'multiplayer' && hud.match?.phase === 'ended';
+  const iWon = isBattleRoyale && hud.match?.winnerId === hud.localPlayerId;
+
+  if (isBattleRoyale && hud.match) {
+    return (
+      <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+        <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5b841]/55 rounded-2xl p-5 sm:p-6 text-center shadow-2xl">
+          <div className="mx-auto w-14 h-14 rounded-2xl bg-[#2d2312] border border-[#f5b841]/50 flex items-center justify-center mb-3">
+            <Crown className="w-8 h-8 text-[#f5b841]" />
+          </div>
+          <h2 className="text-2xl font-display font-bold text-[#fff6e5] mb-1">
+            {iWon ? 'VICTORY ROYALE!' : 'MATCH COMPLETE'}
+          </h2>
+          <p className="text-xs sm:text-sm text-[#e7d7bf] mb-4">
+            <span
+              className="font-display font-bold"
+              style={{ color: hud.match.winnerColor ?? '#f5b841' }}
+            >
+              {hud.match.winnerName ?? 'Survivor'}
+            </span>{' '}
+            is the Last Survivor Standing
+            {hud.match.winnerKills !== undefined
+              ? ` (${hud.match.winnerKills} Kill${hud.match.winnerKills === 1 ? '' : 's'})`
+              : ''}
+            !
+          </p>
+
+          {hud.match.leaderboard && hud.match.leaderboard.length > 0 && (
+            <div className="mb-5 rounded-xl bg-[#1c1814] border border-[#f5e6cc]/12 p-3 text-left space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-[#b7aa97] mb-1">
+                Final Arena Standings
+              </div>
+              {hud.match.leaderboard.map((entry) => (
+                <div
+                  key={entry.id}
+                  className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs ${
+                    entry.placement === 1
+                      ? 'bg-[#2a2112] border border-[#f5b841]/35 text-[#fff6e5]'
+                      : 'bg-[#15120f] text-[#d5c8b5]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-mono-num font-bold w-5 text-[#f5b841]">
+                      #{entry.placement}
+                    </span>
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: entry.color }}
+                    />
+                    <span className="font-semibold truncate">
+                      {entry.name}
+                      {entry.id === hud.localPlayerId ? ' (You)' : ''}
+                    </span>
+                  </div>
+                  <span className="font-mono-num font-bold text-[#fda4af] shrink-0">
+                    {entry.kills} Kills
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={onRematch}
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg bg-[#f5b841] hover:bg-[#fbca5c] text-[#171109] font-display font-bold text-sm transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Play Next Battle Royale Round</span>
+            </button>
+            <button
+              type="button"
+              onClick={onExitTitle}
+              className="w-full py-2.5 px-4 rounded-lg bg-[#241f1a] hover:bg-[#312a23] text-[#f5efe6] text-sm font-semibold border border-[#f5e6cc]/14 transition-colors cursor-pointer"
+            >
+              Return to Title Screen
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/70 p-3 sm:p-4">
       <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#161310] border border-[#f5b841]/45 rounded-2xl p-5 sm:p-6 text-center shadow-2xl">

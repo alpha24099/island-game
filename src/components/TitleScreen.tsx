@@ -247,8 +247,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     : 'text-[#9aa8b1] hover:text-[#e6edf2]'
                 }`}
               >
-                <Users className="w-4 h-4 text-[#38bdf8]" />
-                <span>Multiplayer</span>
+                <Users className="w-4 h-4 text-[#fb7185]" />
+                <span>PvP Battle</span>
               </button>
             </div>
 
@@ -320,22 +320,39 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   ) : (
                     <Play className="w-5 h-5 fill-current" />
                   )}
-                  <span>{hasSavedSolo ? 'Start Fresh Island' : 'Start Adventure'}</span>
+                  <span>{hasSavedSolo ? 'Start Fresh Island' : 'Start Solo Survival'}</span>
                 </button>
+                <p className="text-[11px] text-[#b5c0c7] text-center">
+                  Goal: Discover 3 Ancient Relics &amp; build the Sun Beacon to win!
+                </p>
               </div>
             ) : (
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={isConnecting}
-                  onClick={() => onStartMultiplayer(playerName, selectedColor, undefined)}
-                  className="w-full flex items-center justify-center gap-2 py-3 px-5 rounded-lg bg-[#38bdf8] hover:bg-[#5ccbfa] disabled:opacity-60 active:scale-[0.99] text-[#081a24] font-display font-bold text-sm sm:text-base transition-all cursor-pointer whitespace-nowrap"
-                >
-                  <Users className="w-5 h-5" />
-                  <span>
-                    {isConnecting ? 'Creating Island Room...' : 'Create New Co-op Room'}
-                  </span>
-                </button>
+              <div className="space-y-2.5">
+                <p className="text-[11px] text-[#fda4af] leading-snug">
+                  Last Survivor Standing! Loot resources, build forts, fight rival players inside the shrinking Storm Zone until 1 Winner remains.
+                </p>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={() => onStartMultiplayer(playerName, selectedColor, 'QUICK')}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#fb7185] hover:bg-[#fda4af] disabled:opacity-60 active:scale-[0.99] text-[#1f070c] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Users className="w-4 h-4" />
+                    <span>{isConnecting ? 'Joining...' : 'Quick Match'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isConnecting}
+                    onClick={() => onStartMultiplayer(playerName, selectedColor, undefined)}
+                    className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#38bdf8] hover:bg-[#5ccbfa] disabled:opacity-60 active:scale-[0.99] text-[#081a24] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Create Arena</span>
+                  </button>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <input
@@ -343,8 +360,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     maxLength={6}
                     value={roomInput}
                     onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
-                    placeholder="Room code (e.g. K4X9)"
-                    className="flex-1 min-w-0 px-3 py-2.5 rounded-lg bg-[#0b1115] border border-[#f5e6cc]/15 text-sm font-mono-num uppercase tracking-wider text-[#fff6e5] placeholder-[#65747e] focus:outline-none focus:border-[#38bdf8]"
+                    placeholder="Arena code (e.g. K4X9)"
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#0b1115] border border-[#f5e6cc]/15 text-sm font-mono-num uppercase tracking-wider text-[#fff6e5] placeholder-[#65747e] focus:outline-none focus:border-[#38bdf8]"
                   />
                   <button
                     type="button"
@@ -352,9 +369,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     onClick={() =>
                       onStartMultiplayer(playerName, selectedColor, roomInput.trim())
                     }
-                    className="px-4 py-2.5 rounded-lg bg-[#22333e] hover:bg-[#2e4452] disabled:opacity-45 text-sm font-semibold text-[#f5efe6] border border-[#f5e6cc]/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    className="px-4 py-2 rounded-lg bg-[#22333e] hover:bg-[#2e4452] disabled:opacity-45 text-sm font-semibold text-[#f5efe6] border border-[#f5e6cc]/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    Join Room
+                    Join Code
                   </button>
                 </div>
 

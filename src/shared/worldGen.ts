@@ -1,11 +1,11 @@
 import {
-  BiomeType,
-  EnemyEntity,
+  type BiomeType,
+  type EnemyEntity,
   ISLAND_CENTER,
   LANDMARKS,
-  ResourceNode,
-  ResourceNodeKind,
-  TreasureChest,
+  type ResourceNode,
+  type ResourceNodeKind,
+  type TreasureChest,
   WORLD_SIZE,
 } from './types.ts';
 
@@ -403,3 +403,19 @@ export function createEnemy(
     hitFlashUntil: 0,
   };
 }
+
+export function getBattleRoyaleSpawnPoint(slotIndex: number, seed: number): { x: number; y: number } {
+  const baseAngle = ((slotIndex * 2.399963) + (seed % 360) * (Math.PI / 180)) % (Math.PI * 2);
+  for (let attempt = 0; attempt < 24; attempt++) {
+    const angle = baseAngle + attempt * 0.28;
+    for (const dist of [780, 680, 580, 480]) {
+      const x = Math.round(ISLAND_CENTER + Math.cos(angle) * dist);
+      const y = Math.round(ISLAND_CENTER + Math.sin(angle) * dist);
+      if (isBuildableLand(x, y, seed)) {
+        return { x, y };
+      }
+    }
+  }
+  return getSpawnPoint();
+}
+
