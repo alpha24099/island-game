@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   clearSoloSave,
   hasSoloSave,
@@ -7,9 +8,11 @@ import {
   ToastNotice,
 } from './game/engine.ts';
 import { soundEngine } from './game/audio.ts';
+import { signInWithGoogle, signOutUser, subscribeAuth } from './game/firebase.ts';
 import { CraftItemRecipe, StructureKind } from './shared/types.ts';
 import { TitleScreen } from './components/TitleScreen.tsx';
 import { GameHud } from './components/GameHud.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import {
   CraftModal,
   GameOverModal,
@@ -77,6 +80,18 @@ export default function App() {
   const [savedExists, setSavedExists] = useState(() => hasSoloSave());
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() => Boolean(getFullscreenElement()));
   const [showTouchControls, setShowTouchControls] = useState<boolean>(() => detectTouchDevice());
+  const [authReady, setAuthReady] = useState(false);
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [signingIn, setSigningIn] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeAuth((user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
 
   const [initialRoomCode] = useState<string>(() => {
     try {
@@ -290,16 +305,53 @@ export default function App() {
     []
   );
 
+  const handleCloudSignIn = useCallback(async (): Promise<User | null> => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const user = await signInWithGoogle();
+      setCloudUser(user);
+      return user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Sign-in popup closed. Tap Sign in with Google to join Cloud PvP.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError('Popup blocked by browser. Please allow popups and tap again.');
+      } else {
+        setAuthError('Could not complete Google Sign-In. Please try again.');
+      }
+      return null;
+    } finally {
+      setSigningIn(false);
+    }
+  }, []);
+
+  const handleCloudSignOut = useCallback(async () => {
+    setAuthError(null);
+    try {
+      await signOutUser();
+      setCloudUser(null);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const handleStartMultiplayer = useCallback(
-    (name: string, color: string, roomCode?: string) => {
+    async (name: string, color: string, roomCode?: string) => {
       soundEngine.unlock();
       if (detectTouchDevice()) {
         void enterFullscreenSafe();
       }
+      setAuthError(null);
+      if (!cloudUser) {
+        const signedIn = await handleCloudSignIn();
+        if (!signedIn) return;
+      }
       setDrawer('none');
       engineRef.current?.startMultiplayer(name, color, roomCode);
     },
-    []
+    [cloudUser, handleCloudSignIn]
   );
 
   const handleResume = useCallback(() => {
@@ -435,30 +487,37 @@ export default function App() {
     screen !== 'PLAYING' || drawer !== 'none';
 
   return (
-    <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden bg-[#0b1920]">
-      {/* Isolated 60fps Game Canvas Container */}
-      <canvas
-        ref={canvasRef}
-        className={`block w-full h-full touch-none-game ${
-          screen === 'TITLE_MENU' ? 'hidden' : 'block'
-        }`}
-      />
-
-      {/* Title Screen */}
-      {screen === 'TITLE_MENU' && (
-        <TitleScreen
-          hasSavedSolo={savedExists}
-          initialRoomCode={initialRoomCode}
-          connectionStatus={hud?.connectionStatus ?? 'offline'}
-          connectionError={hud?.connectionError ?? null}
-          muted={muted}
-          isFullscreen={isFullscreen}
-          onToggleMute={handleToggleMute}
-          onToggleFullscreen={handleToggleFullscreen}
-          onStartSolo={handleStartSolo}
-          onStartMultiplayer={handleStartMultiplayer}
+    <ErrorBoundary>
+      <div className="fixed inset-0 w-full h-[100dvh] overflow-hidden bg-[#0b1920]">
+        {/* Isolated 60fps Game Canvas Container */}
+        <canvas
+          ref={canvasRef}
+          className={`block w-full h-full touch-none-game ${
+            screen === 'TITLE_MENU' ? 'hidden' : 'block'
+          }`}
         />
-      )}
+
+        {/* Title Screen */}
+        {screen === 'TITLE_MENU' && (
+          <TitleScreen
+            hasSavedSolo={savedExists}
+            initialRoomCode={initialRoomCode}
+            connectionStatus={hud?.connectionStatus ?? 'offline'}
+            connectionError={authError ?? hud?.connectionError ?? null}
+            authReady={authReady}
+            cloudUserName={cloudUser?.displayName ?? null}
+            isSignedIn={Boolean(cloudUser)}
+            signingIn={signingIn}
+            muted={muted}
+            isFullscreen={isFullscreen}
+            onToggleMute={handleToggleMute}
+            onToggleFullscreen={handleToggleFullscreen}
+            onCloudSignIn={() => void handleCloudSignIn()}
+            onCloudSignOut={() => void handleCloudSignOut()}
+            onStartSolo={handleStartSolo}
+            onStartMultiplayer={(n, c, r) => void handleStartMultiplayer(n, c, r)}
+          />
+        )}
 
       {/* Active Play HUD */}
       {screen !== 'TITLE_MENU' && hud && (
@@ -542,6 +601,7 @@ export default function App() {
           onExitTitle={handleExitTitle}
         />
       )}
-    </div>
+      </div>
+    </ErrorBoundary>
   );
 }

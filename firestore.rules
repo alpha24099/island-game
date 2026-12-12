@@ -1,0 +1,346 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidArenaCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 6 && code.matches('^[A-Z0-9]{4,6}$');
+    }
+
+    function arenaExists(arenaId) {
+      return exists(/databases/$(database)/documents/arenas/$(arenaId));
+    }
+
+    function isArenaMember(arenaId) {
+      return exists(/databases/$(database)/documents/arenas/$(arenaId)/players/$(request.auth.uid));
+    }
+
+    // Validation Blueprint: Arena
+    function isValidArena(data, arenaId) {
+      return data.keys().hasAll([
+          'code', 'hostId', 'seed', 'isPublic', 'phase', 'matchStartAtMs',
+          'winnerId', 'winnerName', 'winnerColor', 'winnerKills',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'hostId', 'seed', 'isPublic', 'phase', 'matchStartAtMs',
+          'winnerId', 'winnerName', 'winnerColor', 'winnerKills',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidArenaCode(data.code)
+        && data.code == arenaId
+        && isValidId(data.hostId)
+        && data.seed is int && data.seed >= 100000 && data.seed <= 999999
+        && data.isPublic is bool
+        && data.phase is string && data.phase in ['waiting', 'countdown', 'active', 'ended']
+        && data.matchStartAtMs is int && data.matchStartAtMs >= 0
+        && data.winnerId is string && data.winnerId.size() <= 128
+        && data.winnerName is string && data.winnerName.size() <= 24
+        && data.winnerColor is string && data.winnerColor.size() <= 16
+        && data.winnerKills is int && data.winnerKills >= 0 && data.winnerKills <= 999
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ArenaPlayer
+    function isValidArenaPlayer(data, arenaId, playerId) {
+      return data.keys().hasAll([
+          'uid', 'arenaId', 'name', 'color', 'x', 'y', 'facing', 'hp', 'maxHp',
+          'toolTier', 'hasLantern', 'alive', 'kills', 'activity', 'swingAt',
+          'pingText', 'pingAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'arenaId', 'name', 'color', 'x', 'y', 'facing', 'hp', 'maxHp',
+          'toolTier', 'hasLantern', 'alive', 'kills', 'activity', 'swingAt',
+          'pingText', 'pingAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == playerId
+        && data.uid == request.auth.uid
+        && isValidArenaCode(data.arenaId)
+        && data.arenaId == arenaId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 24
+        && data.color is string && data.color.size() == 7 && data.color.matches('^#[0-9a-fA-F]{6}$')
+        && data.x is number && data.x >= 0 && data.x <= 3200
+        && data.y is number && data.y >= 0 && data.y <= 3200
+        && data.facing is number && data.facing >= -10 && data.facing <= 10
+        && data.hp is number && data.hp >= 0 && data.hp <= 200
+        && data.maxHp is number && data.maxHp >= 50 && data.maxHp <= 200
+        && data.toolTier is int && data.toolTier >= 1 && data.toolTier <= 3
+        && data.hasLantern is bool
+        && data.alive is bool
+        && data.kills is int && data.kills >= 0 && data.kills <= 999
+        && data.activity is string && data.activity in ['active', 'sitting_fire', 'resting_house']
+        && data.swingAt is int && data.swingAt >= 0
+        && data.pingText is string && data.pingText.size() <= 60
+        && data.pingAt is int && data.pingAt >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ArenaStructure
+    function isValidArenaStructure(data, arenaId, structureId) {
+      return data.keys().hasAll([
+          'id', 'arenaId', 'kind', 'x', 'y', 'level', 'hp', 'maxHp',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'arenaId', 'kind', 'x', 'y', 'level', 'hp', 'maxHp',
+          'ownerId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == structureId
+        && data.id.size() <= 64
+        && isValidArenaCode(data.arenaId)
+        && data.arenaId == arenaId
+        && data.kind is string && data.kind in ['campfire', 'house', 'watchtower', 'farm', 'wall', 'beacon']
+        && data.x is number && data.x >= 0 && data.x <= 3200
+        && data.y is number && data.y >= 0 && data.y <= 3200
+        && data.level is int && data.level >= 1 && data.level <= 3
+        && data.hp is number && data.hp >= 0 && data.hp <= 2000
+        && data.maxHp is number && data.maxHp >= 1 && data.maxHp <= 2000
+        && data.hp <= data.maxHp
+        && isValidId(data.ownerId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: ArenaEvent
+    function isValidArenaEvent(data, arenaId, eventId) {
+      return data.keys().hasAll([
+          'id', 'arenaId', 'actorId', 'actorName', 'kind', 'targetId',
+          'damage', 'knockX', 'knockY', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'arenaId', 'actorId', 'actorName', 'kind', 'targetId',
+          'damage', 'knockX', 'knockY', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == eventId
+        && data.id.size() <= 64
+        && isValidArenaCode(data.arenaId)
+        && data.arenaId == arenaId
+        && isValidId(data.actorId)
+        && data.actorId == request.auth.uid
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 24
+        && data.kind is string && data.kind in ['pvp_hit', 'chest_open', 'kill_claim']
+        && isValidId(data.targetId)
+        && data.damage is number && data.damage >= 0 && data.damage <= 60
+        && data.knockX is number && data.knockX >= -300 && data.knockX <= 300
+        && data.knockY is number && data.knockY >= -300 && data.knockY <= 300
+        && data.createdAt is timestamp;
+    }
+
+    // Collection: /arenas/{arenaId}
+    match /arenas/{arenaId} {
+      // Any verified survivor knowing the room code can fetch the arena to join
+      allow get: if isVerifiedUser() && isValidArenaCode(arenaId);
+
+      // Quick Match discovery: strictly scoped to open public arenas (Pillar 8)
+      allow list: if isVerifiedUser()
+        && existing().isPublic == true
+        && existing().phase in ['waiting', 'countdown'];
+
+      // Create a new arena
+      allow create: if isVerifiedUser()
+        && isValidArenaCode(arenaId)
+        && isValidArena(incoming(), arenaId)
+        && incoming().hostId == request.auth.uid
+        && incoming().phase == 'waiting'
+        && incoming().winnerId == ''
+        && incoming().winnerName == ''
+        && incoming().winnerColor == ''
+        && incoming().winnerKills == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Action-based state transitions with Terminal State Locking (ended is immutable)
+      allow update: if isVerifiedUser()
+        && isValidArenaCode(arenaId)
+        && isValidArena(incoming(), arenaId)
+        && existing().phase != 'ended'
+        && incoming().code == existing().code
+        && incoming().hostId == existing().hostId
+        && incoming().seed == existing().seed
+        && incoming().isPublic == existing().isPublic
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isArenaMember(arenaId)
+        && (
+          // Action 1: Start 15s countdown when 2+ players are present
+          (
+            existing().phase == 'waiting'
+            && incoming().phase == 'countdown'
+            && incoming().matchStartAtMs > 0
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'matchStartAtMs', 'updatedAt'])
+          )
+          // Action 2: Activate battle (countdown finished or Start Now pressed)
+          || (
+            existing().phase in ['waiting', 'countdown']
+            && incoming().phase == 'active'
+            && incoming().matchStartAtMs > 0
+            && incoming().diff(existing()).affectedKeys().hasOnly(['phase', 'matchStartAtMs', 'updatedAt'])
+          )
+          // Action 3: Declare Battle Royale Winner (terminal lock)
+          || (
+            existing().phase == 'active'
+            && incoming().phase == 'ended'
+            && incoming().winnerId.size() >= 1
+            && incoming().winnerName.size() >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'phase', 'winnerId', 'winnerName', 'winnerColor', 'winnerKills', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      // Subcollection: /arenas/{arenaId}/players/{playerId}
+      match /players/{playerId} {
+        allow get: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(playerId)
+          && arenaExists(arenaId)
+          && (playerId == request.auth.uid || isArenaMember(arenaId));
+
+        allow list: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && existing().arenaId == arenaId
+          && isArenaMember(arenaId);
+
+        allow create: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidArenaPlayer(incoming(), arenaId, playerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && arenaExists(arenaId);
+
+        allow update: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(playerId)
+          && playerId == request.auth.uid
+          && isValidArenaPlayer(incoming(), arenaId, playerId)
+          && incoming().uid == existing().uid
+          && incoming().arenaId == existing().arenaId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'color', 'x', 'y', 'facing', 'hp', 'maxHp', 'toolTier',
+            'hasLantern', 'alive', 'kills', 'activity', 'swingAt',
+            'pingText', 'pingAt', 'updatedAt'
+          ])
+          && arenaExists(arenaId);
+
+        allow delete: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(playerId)
+          && playerId == request.auth.uid;
+      }
+
+      // Subcollection: /arenas/{arenaId}/structures/{structureId}
+      match /structures/{structureId} {
+        allow get: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(structureId)
+          && isArenaMember(arenaId);
+
+        allow list: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && existing().arenaId == arenaId
+          && isArenaMember(arenaId);
+
+        allow create: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(structureId)
+          && isValidArenaStructure(incoming(), arenaId, structureId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isArenaMember(arenaId);
+
+        // Tiered Identity Logic: Owner repairs/upgrades; Rival deals raid damage
+        allow update: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(structureId)
+          && isValidArenaStructure(incoming(), arenaId, structureId)
+          && incoming().id == existing().id
+          && incoming().arenaId == existing().arenaId
+          && incoming().kind == existing().kind
+          && incoming().x == existing().x
+          && incoming().y == existing().y
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && isArenaMember(arenaId)
+          && (
+            // Tier 1: Structure Owner upgrades or repairs
+            (
+              existing().ownerId == request.auth.uid
+              && incoming().level >= existing().level
+              && incoming().diff(existing()).affectedKeys().hasOnly(['level', 'hp', 'maxHp', 'updatedAt'])
+            )
+            // Tier 2: Rival player raids/damages structure
+            || (
+              incoming().hp < existing().hp
+              && incoming().diff(existing()).affectedKeys().hasOnly(['hp', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(structureId)
+          && isArenaMember(arenaId)
+          && (existing().ownerId == request.auth.uid || existing().hp <= 60);
+      }
+
+      // Subcollection: /arenas/{arenaId}/events/{eventId}
+      match /events/{eventId} {
+        allow get: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(eventId)
+          && isArenaMember(arenaId);
+
+        allow list: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && existing().arenaId == arenaId
+          && isArenaMember(arenaId);
+
+        allow create: if isVerifiedUser()
+          && isValidArenaCode(arenaId)
+          && isValidId(eventId)
+          && isValidArenaEvent(incoming(), arenaId, eventId)
+          && incoming().createdAt == request.time
+          && isArenaMember(arenaId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+  }
+}

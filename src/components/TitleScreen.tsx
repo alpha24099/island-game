@@ -16,10 +16,16 @@ interface TitleScreenProps {
   initialRoomCode: string;
   connectionStatus: 'offline' | 'connecting' | 'connected' | 'error';
   connectionError: string | null;
+  authReady: boolean;
+  cloudUserName: string | null;
+  isSignedIn: boolean;
+  signingIn: boolean;
   muted: boolean;
   isFullscreen: boolean;
   onToggleMute: () => void;
   onToggleFullscreen: () => void;
+  onCloudSignIn: () => void;
+  onCloudSignOut: () => void;
   onStartSolo: (name: string, color: string, continueSaved: boolean) => void;
   onStartMultiplayer: (name: string, color: string, roomCode?: string) => void;
 }
@@ -31,10 +37,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   initialRoomCode,
   connectionStatus,
   connectionError,
+  authReady,
+  cloudUserName,
+  isSignedIn,
+  signingIn,
   muted,
   isFullscreen,
   onToggleMute,
   onToggleFullscreen,
+  onCloudSignIn,
+  onCloudSignOut,
   onStartSolo,
   onStartMultiplayer,
 }) => {
@@ -60,6 +72,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       // ignore
     }
   };
+
+  useEffect(() => {
+    if (cloudUserName && playerName === 'Castaway') {
+      const first = cloudUserName.split(' ')[0]?.slice(0, 16);
+      if (first) persistName(first);
+    }
+  }, [cloudUserName]);
 
   // Allow Enter key to launch directly when not typing in room code
   useEffect(() => {
@@ -332,10 +351,44 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   Last Survivor Standing! Loot resources, build forts, fight rival players inside the shrinking Storm Zone until 1 Winner remains.
                 </p>
 
+                {/* Firebase Cloud PvP Account Strip */}
+                {authReady && (
+                  <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#0b1115] border border-[#f5e6cc]/12">
+                    {isSignedIn ? (
+                      <>
+                        <span className="text-[11px] font-medium text-[#4ade80] truncate">
+                          Cloud PvP Ready · {cloudUserName || playerName}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onCloudSignOut}
+                          className="text-[11px] font-semibold text-[#9aa8b1] hover:text-[#fff6e5] cursor-pointer whitespace-nowrap"
+                        >
+                          Sign out
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <span className="text-[11px] text-[#cbd5e1] truncate">
+                          Sign in to join global Cloud PvP arenas
+                        </span>
+                        <button
+                          type="button"
+                          disabled={signingIn}
+                          onClick={onCloudSignIn}
+                          className="px-2.5 py-1 rounded-md bg-white hover:bg-[#f1f5f9] disabled:opacity-60 text-[#0f172a] text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {signingIn ? 'Signing in...' : 'Sign in with Google'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <button
                     type="button"
-                    disabled={isConnecting}
+                    disabled={isConnecting || signingIn}
                     onClick={() => onStartMultiplayer(playerName, selectedColor, 'QUICK')}
                     className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#fb7185] hover:bg-[#fda4af] disabled:opacity-60 active:scale-[0.99] text-[#1f070c] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
                   >
@@ -345,7 +398,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
                   <button
                     type="button"
-                    disabled={isConnecting}
+                    disabled={isConnecting || signingIn}
                     onClick={() => onStartMultiplayer(playerName, selectedColor, undefined)}
                     className="flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-lg bg-[#38bdf8] hover:bg-[#5ccbfa] disabled:opacity-60 active:scale-[0.99] text-[#081a24] font-display font-bold text-sm transition-all cursor-pointer whitespace-nowrap"
                   >
@@ -365,7 +418,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   />
                   <button
                     type="button"
-                    disabled={isConnecting || !roomInput.trim()}
+                    disabled={isConnecting || signingIn || !roomInput.trim()}
                     onClick={() =>
                       onStartMultiplayer(playerName, selectedColor, roomInput.trim())
                     }

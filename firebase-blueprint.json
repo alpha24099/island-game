@@ -1,0 +1,373 @@
+{
+  "entities": {
+    "Arena": {
+      "title": "Arena",
+      "description": "A real-time Battle Royale Survival Island multiplayer room.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{4,6}$",
+          "description": "Short uppercase alphanumeric room invite code."
+        },
+        "hostId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the survivor who created the arena."
+        },
+        "seed": {
+          "type": "integer",
+          "description": "Deterministic world seed for island terrain, trees, rocks, and treasure chests."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether the arena is discoverable via Quick Match."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["waiting", "countdown", "active", "ended"],
+          "description": "Current Battle Royale match lifecycle phase."
+        },
+        "matchStartAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when countdown finishes and PvP/Storm Zone begins."
+        },
+        "winnerId": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the Last Survivor Standing when phase is ended, else empty string."
+        },
+        "winnerName": {
+          "type": "string",
+          "maxLength": 24,
+          "description": "Display name of the match winner."
+        },
+        "winnerColor": {
+          "type": "string",
+          "maxLength": 16,
+          "description": "Tunic hex color of the match winner."
+        },
+        "winnerKills": {
+          "type": "integer",
+          "description": "Total PvP eliminations achieved by the match winner."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the arena was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the arena was last updated."
+        }
+      },
+      "required": [
+        "code",
+        "hostId",
+        "seed",
+        "isPublic",
+        "phase",
+        "matchStartAtMs",
+        "winnerId",
+        "winnerName",
+        "winnerColor",
+        "winnerKills",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArenaPlayer": {
+      "title": "ArenaPlayer",
+      "description": "Live state of a survivor participating in a Battle Royale arena.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the player."
+        },
+        "arenaId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{4,6}$",
+          "description": "Parent arena room code."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Chosen in-game survivor name."
+        },
+        "color": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Hex color of the survivor tunic."
+        },
+        "x": {
+          "type": "number",
+          "description": "World X coordinate on the island (0..3200)."
+        },
+        "y": {
+          "type": "number",
+          "description": "World Y coordinate on the island (0..3200)."
+        },
+        "facing": {
+          "type": "number",
+          "description": "Facing angle in radians."
+        },
+        "hp": {
+          "type": "number",
+          "description": "Current health points."
+        },
+        "maxHp": {
+          "type": "number",
+          "description": "Maximum health points."
+        },
+        "toolTier": {
+          "type": "integer",
+          "description": "Crafted weapon/tool tier (1..3)."
+        },
+        "hasLantern": {
+          "type": "boolean",
+          "description": "Whether the survivor has crafted a Storm Lantern."
+        },
+        "alive": {
+          "type": "boolean",
+          "description": "Whether the survivor is still alive in the match."
+        },
+        "kills": {
+          "type": "integer",
+          "description": "Confirmed PvP eliminations in this arena."
+        },
+        "activity": {
+          "type": "string",
+          "enum": ["active", "sitting_fire", "resting_house"],
+          "description": "Current survivor pose or shelter activity."
+        },
+        "swingAt": {
+          "type": "integer",
+          "description": "Epoch ms of last weapon swing animation."
+        },
+        "pingText": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Short quick-chat ping banner text."
+        },
+        "pingAt": {
+          "type": "integer",
+          "description": "Epoch ms when the last quick-chat ping was sent."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the player joined."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last synced state."
+        }
+      },
+      "required": [
+        "uid",
+        "arenaId",
+        "name",
+        "color",
+        "x",
+        "y",
+        "facing",
+        "hp",
+        "maxHp",
+        "toolTier",
+        "hasLantern",
+        "alive",
+        "kills",
+        "activity",
+        "swingAt",
+        "pingText",
+        "pingAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArenaStructure": {
+      "title": "ArenaStructure",
+      "description": "A survivor-built structure (campfire, cabin, palisade, watchtower, crate, or beacon) in an arena.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique structure identifier."
+        },
+        "arenaId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{4,6}$",
+          "description": "Parent arena room code."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["campfire", "house", "watchtower", "farm", "wall", "beacon"],
+          "description": "Structure blueprint type."
+        },
+        "x": {
+          "type": "number",
+          "description": "World X coordinate (0..3200)."
+        },
+        "y": {
+          "type": "number",
+          "description": "World Y coordinate (0..3200)."
+        },
+        "level": {
+          "type": "integer",
+          "description": "Structure upgrade level (1..3)."
+        },
+        "hp": {
+          "type": "number",
+          "description": "Current durability hit points."
+        },
+        "maxHp": {
+          "type": "number",
+          "description": "Maximum durability hit points."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the survivor who constructed this structure."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when built."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last repair, upgrade, or raid damage."
+        }
+      },
+      "required": [
+        "id",
+        "arenaId",
+        "kind",
+        "x",
+        "y",
+        "level",
+        "hp",
+        "maxHp",
+        "ownerId",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ArenaEvent": {
+      "title": "ArenaEvent",
+      "description": "Append-only PvP combat hit, elimination claim, or chest open event inside an arena.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique event identifier."
+        },
+        "arenaId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{4,6}$",
+          "description": "Parent arena room code."
+        },
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the player initiating the event."
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 24,
+          "description": "Display name of the acting player."
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["pvp_hit", "chest_open", "kill_claim"],
+          "description": "Event category."
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Target player UID or treasure chest ID."
+        },
+        "damage": {
+          "type": "number",
+          "description": "Combat damage value (0..60)."
+        },
+        "knockX": {
+          "type": "number",
+          "description": "Horizontal knockback impulse (-300..300)."
+        },
+        "knockY": {
+          "type": "number",
+          "description": "Vertical knockback impulse (-300..300)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the event."
+        }
+      },
+      "required": [
+        "id",
+        "arenaId",
+        "actorId",
+        "actorName",
+        "kind",
+        "targetId",
+        "damage",
+        "knockX",
+        "knockY",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/arenas/{arenaId}": {
+      "schema": { "$ref": "#/entities/Arena" },
+      "description": "Battle Royale arena rooms indexed by room code."
+    },
+    "/arenas/{arenaId}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/ArenaPlayer" },
+      "description": "Live survivor state documents keyed by Firebase Auth UID."
+    },
+    "/arenas/{arenaId}/structures/{structureId}": {
+      "schema": { "$ref": "#/entities/ArenaStructure" },
+      "description": "Built structures within an arena, supporting owner upgrades and rival raiding."
+    },
+    "/arenas/{arenaId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ArenaEvent" },
+      "description": "Append-only PvP combat hits, chest opens, and elimination notices."
+    }
+  }
+}

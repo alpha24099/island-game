@@ -34,6 +34,8 @@ import {
   isWalkableLand,
 } from '../shared/worldGen.ts';
 import { soundEngine } from './audio.ts';
+import { auth } from './firebase.ts';
+import { FirebaseArenaClient } from './firebaseMultiplayer.ts';
 import {
   FloatingText,
   getNightFactor,
@@ -184,13 +186,14 @@ export class SurvivalGameEngine {
   private running = false;
   private paused = false;
 
-  // World & networking (Dual Transport: WebSocket + Automatic HTTP/SSE Fallback)
+  // World & networking (Firebase Cloud Multiplayer + WS/SSE Local Fallback)
   private mode: PlayMode = 'solo';
   private seed = 202642;
   private roomCode: string | null = null;
   private ws: WebSocket | null = null;
   private sseSource: EventSource | null = null;
-  private transportMode: 'none' | 'ws' | 'sse' = 'none';
+  private firebaseClient: FirebaseArenaClient | null = null;
+  private transportMode: 'none' | 'ws' | 'sse' | 'firebase' = 'none';
   private wsFallbackTimer: number | null = null;
   private connectionStatus: ConnectionStatus = 'offline';
   private connectionError: string | null = null;
@@ -548,6 +551,26 @@ export class SurvivalGameEngine {
     };
 
     const normalizedRoom = requestedRoomCode?.trim().toUpperCase() || undefined;
+
+    // Primary Cloud Transport: Firebase Firestore (works globally on Android, Desktop, Shared App & WiFi/4G)
+    if (auth.currentUser && auth.currentUser.emailVerified) {
+      this.transportMode = 'firebase';
+      const fbClient = new FirebaseArenaClient(
+        (msg) => {
+          void this.handleServerMessage(msg);
+        },
+        (errorMessage) => {
+          this.connectionStatus = 'error';
+          this.connectionError = errorMessage;
+          this.pushHudSnapshot(true);
+        }
+      );
+      this.firebaseClient = fbClient;
+      void fbClient.connect(this.playerName, this.playerColor, normalizedRoom);
+      this.pushHudSnapshot(true);
+      return;
+    }
+
     let settled = false;
 
     const triggerHttpFallback = () => {
@@ -644,6 +667,7 @@ export class SurvivalGameEngine {
     try {
       const resp = await fetch('/api/mp/join', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           roomCode: requestedRoomCode,
@@ -662,7 +686,7 @@ export class SurvivalGameEngine {
       await this.handleServerMessage(welcome);
 
       const streamUrl = `/api/mp/stream?room=${encodeURIComponent(welcome.roomCode)}&playerId=${encodeURIComponent(welcome.playerId)}`;
-      const es = new EventSource(streamUrl);
+      const es = new EventSource(streamUrl, { withCredentials: true });
       this.sseSource = es;
 
       es.onmessage = (ev) => {
@@ -684,7 +708,7 @@ export class SurvivalGameEngine {
     } catch {
       this.transportMode = 'none';
       this.connectionStatus = 'error';
-      this.connectionError = 'Could not reach multiplayer server. Please check internet or try again.';
+      this.connectionError = 'Please sign in with Google above to connect to Cloud PvP Multiplayer!';
       this.pushHudSnapshot(true);
     }
   }
@@ -697,6 +721,10 @@ export class SurvivalGameEngine {
 
   public requestRematch(): void {
     if (this.mode === 'multiplayer') {
+      if (this.transportMode === 'firebase') {
+        this.startMultiplayer(this.playerName, this.playerColor, 'QUICK');
+        return;
+      }
       this.sendWs({ type: 'rematch' });
     }
   }
@@ -759,12 +787,14 @@ export class SurvivalGameEngine {
         break;
       }
       case 'players_sync': {
-        this.dayNumber = msg.dayNumber;
-        this.timeOfDay = msg.timeOfDay;
-        this.weather = msg.weather;
+        if (this.transportMode !== 'firebase') {
+          this.dayNumber = msg.dayNumber;
+          this.timeOfDay = msg.timeOfDay;
+          this.weather = msg.weather;
+          this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
+        }
         this.match = msg.match;
         this.remotePlayers = new Map(msg.players.map((p) => [p.id, p]));
-        this.enemies = new Map(msg.enemies.map((e) => [e.id, e]));
         const me = this.remotePlayers.get(this.localPlayerId);
         if (me) {
           this.localKills = me.kills;
@@ -1052,11 +1082,16 @@ export class SurvivalGameEngine {
 
   private sendWs(msg: ClientMessage): void {
     if (this.mode !== 'multiplayer') return;
+    if (this.transportMode === 'firebase' && this.firebaseClient) {
+      this.firebaseClient.send(msg);
+      return;
+    }
     if (this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
     } else if (this.transportMode === 'sse' && this.roomCode && this.localPlayerId) {
       void fetch('/api/mp/action', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           roomCode: this.roomCode,
@@ -1071,6 +1106,14 @@ export class SurvivalGameEngine {
     if (this.wsFallbackTimer !== null) {
       window.clearTimeout(this.wsFallbackTimer);
       this.wsFallbackTimer = null;
+    }
+    if (this.firebaseClient) {
+      try {
+        this.firebaseClient.disconnect();
+      } catch {
+        // ignore
+      }
+      this.firebaseClient = null;
     }
     if (this.ws) {
       try {
@@ -1094,6 +1137,7 @@ export class SurvivalGameEngine {
       if (this.roomCode && this.localPlayerId) {
         void fetch('/api/mp/leave', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ roomCode: this.roomCode, playerId: this.localPlayerId }),
         }).catch(() => {});
@@ -1349,7 +1393,7 @@ export class SurvivalGameEngine {
     for (const s of this.structures.values()) {
       if (s.kind === 'farm' && s.readyFood && s.readyFood > 0) {
         if (Math.hypot(s.x - this.px, s.y - this.py) < 88) {
-          if (this.mode === 'multiplayer') {
+          if (this.mode === 'multiplayer' && this.transportMode !== 'firebase') {
             this.sendWs({ type: 'harvest_farm', structureId: s.id });
           } else {
             const amt = s.readyFood;
@@ -1961,7 +2005,7 @@ export class SurvivalGameEngine {
         this.addFloatingText(enemy.x, enemy.y - 24, `-${meleeDamage}`, '#fff1f2', 1.05);
         this.shakeMag = Math.max(this.shakeMag, 4.5);
 
-        if (this.mode === 'multiplayer') {
+        if (this.mode === 'multiplayer' && this.transportMode !== 'firebase') {
           this.sendWs({
             type: 'hit_enemy',
             enemyId: enemy.id,
@@ -2008,7 +2052,7 @@ export class SurvivalGameEngine {
         this.spawnBurst(node.x, node.y - 8, chipColor, 7);
         this.shakeMag = Math.max(this.shakeMag, 2.8);
 
-        if (this.mode === 'multiplayer') {
+        if (this.mode === 'multiplayer' && this.transportMode !== 'firebase') {
           this.sendWs({
             type: 'hit_node',
             nodeId: node.id,
@@ -2361,14 +2405,15 @@ export class SurvivalGameEngine {
       }
     }
 
-    // 4. Solo simulation tick (day/night, weather, respawns, farms, watchtowers, enemies)
-    if (this.mode === 'solo') {
+    // 4. World simulation tick (day/night, weather, respawns, farms, watchtowers, enemies)
+    if (this.mode === 'solo' || this.transportMode === 'firebase') {
       this.updateSoloWorld(dt, now);
-    } else {
+    }
+    if (this.mode === 'multiplayer') {
       for (const rp of this.remotePlayers.values()) {
         if (rp.id === this.localPlayerId) continue;
         const cur = this.remoteDisplayPos.get(rp.id) ?? { x: rp.x, y: rp.y, facing: rp.facing };
-        const lerp = 1 - Math.exp(-12 * dt);
+        const lerp = 1 - Math.exp(-10 * dt);
         cur.x += (rp.x - cur.x) * lerp;
         cur.y += (rp.y - cur.y) * lerp;
         cur.facing = rp.facing;
