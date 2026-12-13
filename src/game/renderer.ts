@@ -46,6 +46,10 @@ export interface Projectile {
   toY: number;
   progress: number;
   color: string;
+  hostile?: boolean;
+  damage?: number;
+  speed?: number;
+  label?: string;
 }
 
 export interface RenderState {
@@ -175,10 +179,10 @@ export function renderGameWorld(
   ctx.scale(zoom, zoom);
   ctx.translate(-viewLeft, -viewTop);
 
-  // 1. Crisp Minecraft-style voxel block terrain
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(terrainCanvas, 0, 0, WORLD_SIZE, WORLD_SIZE);
+  // 1. Smooth high-resolution organic tropical battleground terrain
   ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(terrainCanvas, 0, 0, WORLD_SIZE, WORLD_SIZE);
 
   // 2. Animated ocean wave glints
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
@@ -292,7 +296,7 @@ export function renderGameWorld(
     }
     drawList.push({
       y: node.y,
-      draw: () => drawResourceNode(ctx, node, now, shadowDx, shadowDy),
+      draw: () => drawResourceNode(ctx, node, now, shadowDx, shadowDy, state.islandIndex ?? 0),
     });
   }
 
@@ -443,16 +447,38 @@ export function renderGameWorld(
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(ang);
-    ctx.strokeStyle = proj.color;
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(-10, 0);
-    ctx.lineTo(8, 0);
-    ctx.stroke();
-    ctx.fillStyle = '#fff9db';
-    ctx.beginPath();
-    ctx.arc(8, 0, 2.5, 0, Math.PI * 2);
-    ctx.fill();
+    if (proj.hostile) {
+      ctx.fillStyle = proj.color;
+      ctx.globalAlpha = 0.28;
+      ctx.beginPath();
+      ctx.arc(2, 0, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = proj.color;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(-13, 0);
+      ctx.lineTo(10, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#fff1f2';
+      ctx.beginPath();
+      ctx.moveTo(13, 0);
+      ctx.lineTo(4, -4);
+      ctx.lineTo(4, 4);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = proj.color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-10, 0);
+      ctx.lineTo(8, 0);
+      ctx.stroke();
+      ctx.fillStyle = '#fff9db';
+      ctx.beginPath();
+      ctx.arc(8, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
   }
 
@@ -848,125 +874,411 @@ function drawResourceNode(
   node: ResourceNode,
   now: number,
   shadowDx: number,
-  shadowDy: number
+  shadowDy: number,
+  islandIndex = 0
 ): void {
   const damaged = node.hp < node.maxHp;
-  const sway = Math.sin(now * 0.0022 + node.x * 0.03) * 2.8;
+  const sway = Math.sin(now * 0.002 + node.x * 0.025 + node.y * 0.01) * 3.2;
+  const leanDir = (node.variant % 2 === 0 ? 1 : -1) * (0.75 + (node.variant % 3) * 0.2);
 
   ctx.save();
   ctx.translate(node.x, node.y);
 
-  // Dynamic sun-cast ground shadow
-  ctx.fillStyle = 'rgba(10, 18, 14, 0.28)';
+  // Realistic soft dappled sun-cast ground shadow
+  const shadowGrad = ctx.createRadialGradient(
+    shadowDx * 0.85,
+    shadowDy + 2,
+    node.radius * 0.15,
+    shadowDx * 0.85,
+    shadowDy + 2,
+    node.radius * 1.38
+  );
+  shadowGrad.addColorStop(0, 'rgba(8, 18, 14, 0.38)');
+  shadowGrad.addColorStop(0.65, 'rgba(8, 18, 14, 0.22)');
+  shadowGrad.addColorStop(1, 'rgba(8, 18, 14, 0)');
+  ctx.fillStyle = shadowGrad;
   ctx.beginPath();
-  ctx.ellipse(shadowDx * 0.7, shadowDy, node.radius * 1.02, node.radius * 0.54, 0, 0, Math.PI * 2);
+  ctx.ellipse(
+    shadowDx * 0.85,
+    shadowDy + 2,
+    node.radius * 1.35,
+    node.radius * 0.72,
+    0,
+    0,
+    Math.PI * 2
+  );
   ctx.fill();
 
   if (node.kind === 'palm_tree') {
-    // Segmented voxel-style palm trunk
-    ctx.fillStyle = '#8b5a2b';
-    ctx.strokeStyle = '#472a10';
-    ctx.lineWidth = 1.6;
-    for (let seg = 0; seg < 4; seg++) {
-      const sx = seg * 2.2 + sway * (seg * 0.12);
-      const sy = -seg * 9;
-      ctx.fillRect(sx - 5, sy - 9, 10, 10);
-      ctx.strokeRect(sx - 5, sy - 9, 10, 10);
+    // Realistic Free Fire Bermuda coastal palm tree — organic curved ringed trunk & feathered tropical fronds
+    const crownX = leanDir * 14 + sway * 0.55;
+    const crownY = -52;
+
+    // Ground roots & sandy mound
+    ctx.fillStyle = '#5c3c20';
+    ctx.beginPath();
+    ctx.ellipse(0, 2, 10, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Curved tapering organic trunk built from smooth ringed bark segments
+    const segments = 9;
+    for (let i = 0; i < segments; i++) {
+      const t0 = i / segments;
+      const t1 = (i + 1) / segments;
+      const bx0 = leanDir * (t0 * t0) * 14 + sway * t0 * 0.55;
+      const by0 = -t0 * 52;
+      const bx1 = leanDir * (t1 * t1) * 14 + sway * t1 * 0.55;
+      const by1 = -t1 * 52;
+      const w0 = 6.8 - t0 * 2.8;
+      const w1 = 6.8 - t1 * 2.8;
+
+      ctx.fillStyle = i % 2 === 0 ? '#8c6038' : '#7a512d';
+      ctx.beginPath();
+      ctx.moveTo(bx0 - w0, by0);
+      ctx.lineTo(bx1 - w1, by1);
+      ctx.lineTo(bx1 + w1, by1);
+      ctx.lineTo(bx0 + w0, by0);
+      ctx.closePath();
+      ctx.fill();
+
+      // Sunlit left bark rim & dark bark ring crease
+      ctx.fillStyle = 'rgba(232, 188, 132, 0.34)';
+      ctx.beginPath();
+      ctx.moveTo(bx0 - w0, by0);
+      ctx.lineTo(bx1 - w1, by1);
+      ctx.lineTo(bx1 - w1 * 0.25, by1);
+      ctx.lineTo(bx0 - w0 * 0.25, by0);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.strokeStyle = 'rgba(44, 26, 12, 0.55)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(bx1 - w1, by1);
+      ctx.lineTo(bx1 + w1, by1);
+      ctx.stroke();
     }
-    const crownX = 8 + sway * 0.45;
-    const crownY = -38;
-    // Blocky coconuts
-    ctx.fillStyle = '#5c3317';
-    ctx.fillRect(crownX - 4, crownY + 2, 6, 6);
-    ctx.fillRect(crownX + 3, crownY + 3, 6, 6);
-    // Swaying layered palm fronds
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2 + sway * 0.02;
+
+    // Realistic coconut cluster nestled under the fronds
+    const coconuts: Array<[number, number]> = [
+      [-5, 4],
+      [4, 5],
+      [0, 8],
+    ];
+    for (const [cx, cy] of coconuts) {
+      ctx.fillStyle = '#4e2b14';
+      ctx.beginPath();
+      ctx.arc(crownX + cx, crownY + cy, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#7c4a26';
+      ctx.beginPath();
+      ctx.arc(crownX + cx - 1.2, crownY + cy - 1.2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 7 lush arching feathered palm fronds with central ribs & tropical sun highlights
+    const frondColors =
+      islandIndex === 1
+        ? ['#2d8a58', '#44ab6e', '#f472b6']
+        : islandIndex === 2
+          ? ['#2c6e78', '#4b939e', '#dbeafe']
+          : islandIndex >= 3
+            ? ['#5a7a38', '#7d9e44', '#d97706']
+            : ['#1f7a38', '#32a34c', '#65d16e'];
+
+    const frondCount = 7;
+    for (let i = 0; i < frondCount; i++) {
+      const baseAngle = (i / frondCount) * Math.PI * 2 + 0.25 + sway * 0.018;
+      const frondLen = 30 + (i % 2) * 5;
       ctx.save();
       ctx.translate(crownX, crownY);
-      ctx.rotate(a);
-      ctx.fillStyle = i % 2 === 0 ? '#2e9e4f' : '#3fb95b';
-      ctx.strokeStyle = '#18542a';
-      ctx.lineWidth = 1.4;
-      ctx.fillRect(0, -4, 24, 8);
-      ctx.strokeRect(0, -4, 24, 8);
-      ctx.fillStyle = '#5ad474';
-      ctx.fillRect(4, -3, 14, 3);
+      ctx.rotate(baseAngle);
+
+      // Outer lush feathered leaf blade silhouette
+      ctx.fillStyle = i % 2 === 0 ? frondColors[0] : frondColors[1];
+      ctx.strokeStyle = 'rgba(14, 48, 22, 0.65)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(frondLen * 0.38, -11, frondLen, -1);
+      ctx.quadraticCurveTo(frondLen * 0.72, 2, frondLen * 0.84, 5);
+      ctx.quadraticCurveTo(frondLen * 0.44, 10, 0, 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Sunlit upper frond leaflets highlight
+      ctx.fillStyle = frondColors[2];
+      ctx.globalAlpha = islandIndex === 1 && i % 2 === 1 ? 0.55 : 0.42;
+      ctx.beginPath();
+      ctx.moveTo(3, -1);
+      ctx.quadraticCurveTo(frondLen * 0.42, -8, frondLen * 0.86, -1.5);
+      ctx.quadraticCurveTo(frondLen * 0.42, -1.5, 3, 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalAlpha = 1;
+
+      // Central palm rib
+      ctx.strokeStyle = 'rgba(182, 224, 134, 0.55)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(frondLen * 0.5, -2.5, frondLen * 0.92, -0.5);
+      ctx.stroke();
       ctx.restore();
     }
+
+    // Soft bright crown heart
+    ctx.fillStyle = frondColors[2];
+    ctx.beginPath();
+    ctx.arc(crownX, crownY, 3.8, 0, Math.PI * 2);
+    ctx.fill();
   } else if (node.kind === 'jungle_tree') {
-    // Classic Minecraft blocky oak/jungle trunk + tiered cube canopy
-    ctx.fillStyle = '#5b3922';
-    ctx.strokeStyle = '#2e1b0f';
-    ctx.lineWidth = 1.8;
-    ctx.fillRect(-7, -18, 14, 24);
-    ctx.strokeRect(-7, -18, 14, 24);
-    const cubes = [
-      [-24, -36, 48, 22, '#1f7a3e'],
-      [-18 + sway * 0.25, -48, 36, 20, '#2fa854'],
-      [-10 + sway * 0.35, -54, 20, 12, '#49c568'],
-    ] as const;
-    for (const [cx, cy, cw, ch, col] of cubes) {
-      ctx.fillStyle = col;
-      ctx.strokeStyle = '#134724';
-      ctx.lineWidth = 1.6;
-      ctx.fillRect(cx, cy, cw, ch);
-      ctx.strokeRect(cx, cy, cw, ch);
+    // Realistic Free Fire battleground banyan / rainforest canopy tree (adapts to all 4 island biomes)
+    const canopyTheme =
+      islandIndex === 1
+        ? {
+            deep: '#831843',
+            mid: '#db2777',
+            bright: '#f9a8d4',
+            highlight: '#ffe4ef',
+            trunk: '#5b3926',
+          }
+        : islandIndex === 2
+          ? {
+              deep: '#1b4353',
+              mid: '#2f6d7e',
+              bright: '#7dd3fc',
+              highlight: '#f0f9ff',
+              trunk: '#47362e',
+            }
+          : islandIndex >= 3
+            ? {
+                deep: '#45281c',
+                mid: '#854d0e',
+                bright: '#d97706',
+                highlight: '#fcd34d',
+                trunk: '#3b241c',
+              }
+            : {
+                deep: '#15542b',
+                mid: '#248240',
+                bright: '#46b557',
+                highlight: '#8ae070',
+                trunk: '#573620',
+              };
+
+    // Flared organic tree roots & shaded gnarled trunk
+    ctx.fillStyle = canopyTheme.trunk;
+    ctx.strokeStyle = '#26160c';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-13, 6);
+    ctx.quadraticCurveTo(-7, -2, -7, -26);
+    ctx.lineTo(7, -26);
+    ctx.quadraticCurveTo(7, -2, 13, 6);
+    ctx.quadraticCurveTo(4, 3, 0, 7);
+    ctx.quadraticCurveTo(-4, 3, -13, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Bark sunlight edge
+    ctx.fillStyle = 'rgba(196, 148, 102, 0.28)';
+    ctx.fillRect(-5, -24, 3.5, 26);
+
+    const sx = sway * 0.42;
+    // Deep lower foliage shadow cluster
+    const baseLobes: Array<[number, number, number]> = [
+      [-18 + sx * 0.5, -30, 17],
+      [18 + sx * 0.5, -29, 16],
+      [0 + sx * 0.5, -26, 20],
+      [-12 + sx * 0.7, -42, 17],
+      [13 + sx * 0.7, -41, 16],
+    ];
+    ctx.fillStyle = canopyTheme.deep;
+    for (const [lx, ly, lr] of baseLobes) {
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
     }
+
+    // Rich mid-canopy leafy volumes
+    const midLobes: Array<[number, number, number]> = [
+      [-15 + sx * 0.7, -36, 15],
+      [15 + sx * 0.7, -35, 14.5],
+      [0 + sx * 0.85, -44, 18],
+      [-6 + sx * 0.8, -32, 14],
+      [8 + sx * 0.8, -33, 13],
+    ];
+    ctx.fillStyle = canopyTheme.mid;
+    for (const [lx, ly, lr] of midLobes) {
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Sunlit bright upper foliage crown clusters (NW sunlight direction)
+    const brightLobes: Array<[number, number, number]> = [
+      [-12 + sx * 0.9, -43, 11.5],
+      [4 + sx, -50, 12],
+      [-3 + sx * 0.9, -39, 10.5],
+      [11 + sx * 0.85, -40, 9.5],
+    ];
+    ctx.fillStyle = canopyTheme.bright;
+    for (const [lx, ly, lr] of brightLobes) {
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Crisp sunlit leaf-tip dapple highlights
+    ctx.fillStyle = canopyTheme.highlight;
+    ctx.globalAlpha = 0.72;
+    const flecks: Array<[number, number, number]> = [
+      [-13 + sx, -47, 5.2],
+      [-2 + sx, -53, 5.8],
+      [7 + sx, -46, 4.4],
+      [-7 + sx, -40, 4],
+    ];
+    for (const [fx, fy, fr] of flecks) {
+      ctx.beginPath();
+      ctx.arc(fx, fy, fr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
   } else if (node.kind === 'berry_bush') {
-    ctx.fillStyle = '#257d3e';
-    ctx.strokeStyle = '#144924';
-    ctx.lineWidth = 1.6;
-    ctx.fillRect(-15, -14, 30, 20);
-    ctx.strokeRect(-15, -14, 30, 20);
-    ctx.fillStyle = '#31964d';
-    ctx.fillRect(-12, -20, 24, 12);
-    ctx.strokeRect(-12, -20, 24, 12);
-    ctx.fillStyle = '#ff4d6d';
-    const berries = [
-      [-9, -9],
-      [6, -11],
+    // Organic lush berry shrub with layered foliage & glossy ripe berries
+    const shrubLobes: Array<[number, number, number, string]> = [
+      [-10, -5, 11, '#185e2e'],
+      [10, -5, 11, '#185e2e'],
+      [0, -9, 13, '#227c3d'],
+      [-7, -12, 9.5, '#2fa34e'],
+      [6, -11, 9, '#2fa34e'],
+      [-2, -14, 7.5, '#4fc966'],
+    ];
+    for (const [lx, ly, lr, col] of shrubLobes) {
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(lx, ly, lr, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Glossy red tropical berries & tiny blossom buds
+    const berries: Array<[number, number]> = [
+      [-9, -8],
+      [6, -10],
       [0, -4],
-      [9, -2],
-      [-4, -16],
+      [9, -3],
+      [-4, -15],
+      [3, -15],
     ];
     for (const [bx, by] of berries) {
-      ctx.fillRect(bx - 2.5, by - 2.5, 5, 5);
+      ctx.fillStyle = '#e11d48';
+      ctx.beginPath();
+      ctx.arc(bx, by, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fecdd3';
+      ctx.beginPath();
+      ctx.arc(bx - 1, by - 1, 1.1, 0, Math.PI * 2);
+      ctx.fill();
     }
   } else if (node.kind === 'stone_rock') {
-    ctx.fillStyle = '#8b929a';
-    ctx.strokeStyle = '#383e46';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-19, -15, 38, 24);
-    ctx.strokeRect(-19, -15, 38, 24);
-    ctx.fillStyle = '#aeb6bf';
-    ctx.fillRect(-15, -19, 24, 11);
-    ctx.strokeRect(-15, -19, 24, 11);
+    // Organic multi-faceted coastal boulder with moss & sunlit ridges
+    ctx.fillStyle = '#6c747e';
+    ctx.strokeStyle = '#2d333b';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-20, 4);
+    ctx.lineTo(-17, -11);
+    ctx.lineTo(-4, -19);
+    ctx.lineTo(13, -15);
+    ctx.lineTo(21, -2);
+    ctx.lineTo(16, 9);
+    ctx.lineTo(-12, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Sunlit NW top rock facet
+    ctx.fillStyle = '#a5aeb8';
+    ctx.beginPath();
+    ctx.moveTo(-16, -9);
+    ctx.lineTo(-4, -18);
+    ctx.lineTo(10, -13);
+    ctx.lineTo(2, -4);
+    ctx.lineTo(-12, -2);
+    ctx.closePath();
+    ctx.fill();
+
+    // Shaded SE rock face
+    ctx.fillStyle = '#4f5761';
+    ctx.beginPath();
+    ctx.moveTo(2, -4);
+    ctx.lineTo(13, -14);
+    ctx.lineTo(20, -2);
+    ctx.lineTo(15, 8);
+    ctx.lineTo(-2, 8);
+    ctx.closePath();
+    ctx.fill();
+
+    // Organic tropical moss patch
+    ctx.fillStyle = 'rgba(72, 148, 72, 0.72)';
+    ctx.beginPath();
+    ctx.ellipse(-8, -11, 6, 3.2, -0.3, 0, Math.PI * 2);
+    ctx.fill();
   } else if (node.kind === 'iron_vein') {
-    ctx.fillStyle = '#5e646d';
-    ctx.strokeStyle = '#25292e';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-20, -16, 40, 26);
-    ctx.strokeRect(-20, -16, 40, 26);
-    // Blocky Minecraft iron ore speckles
-    ctx.fillStyle = '#d49a6a';
-    ctx.fillRect(-12, -10, 9, 6);
-    ctx.fillRect(4, -6, 9, 6);
-    ctx.fillRect(-4, 0, 7, 5);
-    ctx.fillStyle = '#f5d2ad';
-    ctx.fillRect(-10, -9, 4, 2);
-    ctx.fillRect(6, -5, 4, 2);
+    // Organic dark basalt ore outcrop with gleaming metallic copper-iron seams
+    ctx.fillStyle = '#4e545e';
+    ctx.strokeStyle = '#20242b';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-21, 5);
+    ctx.lineTo(-17, -12);
+    ctx.lineTo(-3, -20);
+    ctx.lineTo(15, -14);
+    ctx.lineTo(21, 0);
+    ctx.lineTo(14, 10);
+    ctx.lineTo(-13, 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#747c87';
+    ctx.beginPath();
+    ctx.moveTo(-15, -10);
+    ctx.lineTo(-3, -18);
+    ctx.lineTo(10, -12);
+    ctx.lineTo(0, -4);
+    ctx.closePath();
+    ctx.fill();
+
+    // Gleaming metallic ore veins
+    const veins: Array<[number, number, number, number]> = [
+      [-11, -8, 8, 5],
+      [4, -7, 9, 5.5],
+      [-3, 1, 8, 4.5],
+    ];
+    for (const [vx, vy, vw, vh] of veins) {
+      ctx.fillStyle = '#d49562';
+      ctx.beginPath();
+      ctx.ellipse(vx, vy, vw * 0.55, vh * 0.55, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fde6c4';
+      ctx.beginPath();
+      ctx.ellipse(vx - 1.2, vy - 1, vw * 0.24, vh * 0.22, 0.25, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else if (node.kind === 'crystal_spire') {
     const pulse = 0.75 + Math.sin(now * 0.005 + node.x) * 0.25;
-    ctx.fillStyle = `rgba(192, 132, 252, ${0.26 * pulse})`;
+    ctx.fillStyle = `rgba(192, 132, 252, ${0.28 * pulse})`;
     ctx.beginPath();
-    ctx.arc(0, -10, 26, 0, Math.PI * 2);
+    ctx.arc(0, -10, 28, 0, Math.PI * 2);
     ctx.fill();
 
     const shards = [
-      [-12, 4, -16, -18, -3, -2, '#9333ea'],
-      [10, 4, 17, -16, 4, -2, '#a855f7'],
-      [-8, 6, 0, -28, 9, 6, '#c084fc'],
+      [-13, 5, -17, -19, -3, -2, '#7e22ce'],
+      [11, 5, 18, -17, 4, -2, '#9333ea'],
+      [-8, 6, 0, -30, 9, 6, '#c084fc'],
     ] as const;
     for (const [x1, y1, x2, y2, x3, y3, col] of shards) {
       ctx.fillStyle = col;
@@ -981,27 +1293,47 @@ function drawResourceNode(
       ctx.stroke();
     }
   } else if (node.kind === 'wreck_crate') {
-    ctx.fillStyle = '#a46c37';
-    ctx.strokeStyle = '#472a10';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-16, -16, 32, 28);
-    ctx.strokeRect(-16, -16, 32, 28);
-    ctx.strokeStyle = '#6d411c';
-    ctx.lineWidth = 3;
+    // Realistic tactical wooden battleground supply crate with steel corner brackets
+    ctx.fillStyle = '#9c6838';
+    ctx.strokeStyle = '#3d2410';
+    ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(-13, -13);
-    ctx.lineTo(13, 9);
-    ctx.moveTo(-13, 9);
-    ctx.lineTo(13, -13);
+    ctx.roundRect(-16, -15, 32, 26, 3);
+    ctx.fill();
     ctx.stroke();
+
+    // Horizontal weathered plank grooves
+    ctx.strokeStyle = '#5c3818';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(-15, -6);
+    ctx.lineTo(15, -6);
+    ctx.moveTo(-15, 3);
+    ctx.lineTo(15, 3);
+    ctx.stroke();
+
+    // Diagonal structural brace
+    ctx.strokeStyle = '#734822';
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(-13, -12);
+    ctx.lineTo(13, 8);
+    ctx.stroke();
+
+    // Reinforced gunmetal steel corner brackets
+    ctx.fillStyle = '#475569';
+    ctx.fillRect(-16, -15, 6, 6);
+    ctx.fillRect(10, -15, 6, 6);
+    ctx.fillRect(-16, 5, 6, 6);
+    ctx.fillRect(10, 5, 6, 6);
   }
 
   if (damaged) {
     const pct = Math.max(0, node.hp / node.maxHp);
     ctx.fillStyle = 'rgba(15, 12, 10, 0.8)';
-    ctx.fillRect(-18, -56, 36, 5);
+    ctx.fillRect(-18, -60, 36, 5);
     ctx.fillStyle = '#f5b841';
-    ctx.fillRect(-17, -55, 34 * pct, 3);
+    ctx.fillRect(-17, -59, 34 * pct, 3);
   }
 
   ctx.restore();
@@ -1338,9 +1670,336 @@ function drawStructure(
   ctx.restore();
 }
 
+// Shared sculpted realistic human head & hair helpers for unmistakable male vs. female characters
+function drawRealisticFemaleHead(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    y: number;
+    skin: string;
+    hairDark: string;
+    hairSheen: string;
+    lipColor: string;
+    eyeX: number;
+    eyeY: number;
+    hairSway: number;
+    adornment: 'hibiscus' | 'tiara' | 'queen_crown';
+    isHit?: boolean;
+    scale?: number;
+  }
+): void {
+  const sc = opts.scale ?? 1;
+  ctx.save();
+  ctx.translate(0, opts.y);
+  ctx.scale(sc, sc);
+
+  // Slender neck with warm shading
+  ctx.fillStyle = opts.isHit ? '#ffffff' : '#dea985';
+  ctx.beginPath();
+  ctx.roundRect(-2.6, 5, 5.2, 5.5, 2);
+  ctx.fill();
+
+  // Flowing long wavy back hair locks swaying naturally in the tropical breeze
+  ctx.fillStyle = opts.hairDark;
+  ctx.beginPath();
+  ctx.moveTo(-9.5, -5);
+  ctx.quadraticCurveTo(-13.5 + opts.hairSway * 0.5, 4, -11.5 + opts.hairSway, 17);
+  ctx.quadraticCurveTo(-5 + opts.hairSway * 0.6, 21, 0 + opts.hairSway * 0.5, 18.5);
+  ctx.quadraticCurveTo(6 + opts.hairSway * 0.6, 21, 11.5 + opts.hairSway, 17);
+  ctx.quadraticCurveTo(13.5 + opts.hairSway * 0.5, 4, 9.5, -5);
+  ctx.arc(0, -5, 9.5, 0, Math.PI, true);
+  ctx.closePath();
+  ctx.fill();
+
+  // Soft oval sculpted human face with delicate jawline & warm lighting
+  const faceGrad = ctx.createRadialGradient(-2, -3, 1.5, 0, 0, 10);
+  if (opts.isHit) {
+    faceGrad.addColorStop(0, '#ffffff');
+    faceGrad.addColorStop(1, '#ffffff');
+  } else {
+    faceGrad.addColorStop(0, '#ffe0c4');
+    faceGrad.addColorStop(0.68, opts.skin);
+    faceGrad.addColorStop(1, '#d69d78');
+  }
+  ctx.fillStyle = faceGrad;
+  ctx.strokeStyle = 'rgba(74, 42, 26, 0.55)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  ctx.moveTo(0, -9.2);
+  ctx.bezierCurveTo(7.4, -9.2, 8.2, -1.5, 6.2, 3.8);
+  ctx.quadraticCurveTo(3.2, 7.6, 0, 8);
+  ctx.quadraticCurveTo(-3.2, 7.6, -6.2, 3.8);
+  ctx.bezierCurveTo(-8.2, -1.5, -7.4, -9.2, 0, -9.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  if (!opts.isHit) {
+    // Soft romantic rose-peach cheek blush
+    ctx.fillStyle = 'rgba(244, 114, 148, 0.28)';
+    ctx.beginPath();
+    ctx.ellipse(-4.3 + opts.eyeX * 0.35, 1.4 + opts.eyeY * 0.3, 2.2, 1.25, 0, 0, Math.PI * 2);
+    ctx.ellipse(4.3 + opts.eyeX * 0.35, 1.4 + opts.eyeY * 0.3, 2.2, 1.25, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Expressive almond eyes with curved upper eyelashes, dark iris & bright white catchlight
+    const ex = opts.eyeX;
+    const ey = opts.eyeY;
+    for (const side of [-1, 1]) {
+      const cx = side * 3.1 + ex;
+      const cy = -0.8 + ey;
+      // Eye white
+      ctx.fillStyle = '#fff9f5';
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 2.05, 1.35, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // Deep expressive iris
+      ctx.fillStyle = opts.adornment === 'queen_crown' ? '#92400e' : '#261714';
+      ctx.beginPath();
+      ctx.arc(cx + ex * 0.15, cy, 1.15, 0, Math.PI * 2);
+      ctx.fill();
+      // Catchlight sparkle
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(cx - 0.35, cy - 0.4, 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      // Curved upper eyelash & graceful arched brow
+      ctx.strokeStyle = '#1b1110';
+      ctx.lineWidth = 1.05;
+      ctx.beginPath();
+      ctx.moveTo(cx - (side < 0 ? 2.4 : 2.0), cy - 0.3);
+      ctx.quadraticCurveTo(cx, cy - 1.9, cx + (side > 0 ? 2.4 : 2.0), cy - 0.5);
+      ctx.stroke();
+
+      ctx.strokeStyle = opts.hairDark;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(cx - 1.9, cy - 2.6);
+      ctx.quadraticCurveTo(cx, cy - 3.6, cx + 1.9, cy - 2.5);
+      ctx.stroke();
+    }
+
+    // Soft rose-coral sculpted lips with warm gentle smile
+    ctx.strokeStyle = opts.lipColor;
+    ctx.lineWidth = 1.45;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-2.1 + ex * 0.45, 4.1 + ey * 0.3);
+    ctx.quadraticCurveTo(ex * 0.45, 5.5 + ey * 0.3, 2.1 + ex * 0.45, 4.1 + ey * 0.3);
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255, 210, 220, 0.55)';
+    ctx.beginPath();
+    ctx.arc(ex * 0.45, 4.6 + ey * 0.3, 0.55, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Swept parted bangs & soft wavy side strands framing cheekbones
+  ctx.fillStyle = opts.hairDark;
+  ctx.beginPath();
+  ctx.moveTo(-8.8, -4.5);
+  ctx.quadraticCurveTo(-5, -11.5, 0, -10.8);
+  ctx.quadraticCurveTo(6.5, -11.5, 9, -4);
+  ctx.quadraticCurveTo(4.2, -5.8, 1.5, -6.8);
+  ctx.quadraticCurveTo(-3.5, -5.2, -8.8, -4.5);
+  ctx.closePath();
+  ctx.fill();
+
+  // Flowing side hair locks framing cheeks down over shoulders
+  ctx.beginPath();
+  ctx.moveTo(-8.2, -5);
+  ctx.quadraticCurveTo(-10.2, 2, -8.5 + opts.hairSway * 0.4, 11);
+  ctx.quadraticCurveTo(-6.2, 4, -6.5, -3);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(8.2, -5);
+  ctx.quadraticCurveTo(10.2, 2, 8.5 + opts.hairSway * 0.4, 11);
+  ctx.quadraticCurveTo(6.2, 4, 6.5, -3);
+  ctx.closePath();
+  ctx.fill();
+
+  // Glossy hair highlight arc
+  ctx.strokeStyle = opts.hairSheen;
+  ctx.lineWidth = 1.3;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-5, -8.2);
+  ctx.quadraticCurveTo(0, -9.8, 5, -7.8);
+  ctx.stroke();
+
+  // Signature feminine adornment
+  if (opts.adornment === 'hibiscus') {
+    ctx.save();
+    ctx.translate(6.8, -6.8);
+    ctx.fillStyle = '#fb7185';
+    for (let i = 0; i < 5; i++) {
+      const a = (i / 5) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 2.4, Math.sin(a) * 2.4, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#fef08a';
+    ctx.beginPath();
+    ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  } else if (opts.adornment === 'tiara' || opts.adornment === 'queen_crown') {
+    const isZara = opts.adornment === 'queen_crown';
+    ctx.fillStyle = '#f5be3b';
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-7.2, -7.5);
+    ctx.lineTo(-6.2, isZara ? -15 : -13);
+    ctx.lineTo(-2.5, -10.2);
+    ctx.lineTo(0, isZara ? -16.8 : -14.8);
+    ctx.lineTo(2.5, -10.2);
+    ctx.lineTo(6.2, isZara ? -15 : -13);
+    ctx.lineTo(7.2, -7.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = isZara ? '#f43f5e' : '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(0, isZara ? -11.4 : -10.6, 1.7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawRealisticMaleHead(
+  ctx: CanvasRenderingContext2D,
+  opts: {
+    y: number;
+    skin: string;
+    hairColor: string;
+    bandanaColor?: string;
+    eyeX: number;
+    eyeY: number;
+    masked?: boolean;
+    isHit?: boolean;
+  }
+): void {
+  ctx.save();
+  ctx.translate(0, opts.y);
+
+  // Sturdy athletic neck
+  ctx.fillStyle = opts.isHit ? '#ffffff' : '#c68d65';
+  ctx.fillRect(-3.6, 4.5, 7.2, 5.5);
+
+  // Sculpted masculine face with stronger chiseled jawline
+  const faceGrad = ctx.createRadialGradient(-2, -3, 1.5, 0, 0, 10.5);
+  if (opts.isHit) {
+    faceGrad.addColorStop(0, '#ffffff');
+    faceGrad.addColorStop(1, '#ffffff');
+  } else {
+    faceGrad.addColorStop(0, '#f4c79c');
+    faceGrad.addColorStop(0.68, opts.skin);
+    faceGrad.addColorStop(1, '#b87f58');
+  }
+  ctx.fillStyle = faceGrad;
+  ctx.strokeStyle = 'rgba(54, 30, 18, 0.6)';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(0, -9.5);
+  ctx.bezierCurveTo(8.2, -9.5, 8.6, -1.5, 7.2, 3.8);
+  ctx.lineTo(4.5, 7.2);
+  ctx.lineTo(0, 8.2);
+  ctx.lineTo(-4.5, 7.2);
+  ctx.lineTo(-7.2, 3.8);
+  ctx.bezierCurveTo(-8.6, -1.5, -8.2, -9.5, 0, -9.5);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  if (!opts.isHit) {
+    const ex = opts.eyeX;
+    const ey = opts.eyeY;
+    // Focused masculine eyes & thicker straight brows
+    for (const side of [-1, 1]) {
+      const cx = side * 3.2 + ex;
+      const cy = -1 + ey;
+      ctx.fillStyle = '#fff9f5';
+      ctx.fillRect(cx - 1.8, cy - 0.9, 3.6, 1.9);
+      ctx.fillStyle = opts.masked ? '#fbbf24' : '#1b1412';
+      ctx.beginPath();
+      ctx.arc(cx + ex * 0.15, cy, 1.05, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#1f1510';
+      ctx.lineWidth = 1.35;
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.2, cy - 2.3);
+      ctx.lineTo(cx + 2.2, cy - 2.0);
+      ctx.stroke();
+    }
+
+    if (opts.masked) {
+      // Tactical bandit face wrap over nose/mouth
+      ctx.fillStyle = '#18181b';
+      ctx.beginPath();
+      ctx.moveTo(-7.4, 0.5);
+      ctx.lineTo(7.4, 0.5);
+      ctx.lineTo(5.6, 7.4);
+      ctx.lineTo(0, 8.6);
+      ctx.lineTo(-5.6, 7.4);
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Subtle masculine jawline stubble & calm resolute mouth
+      ctx.fillStyle = 'rgba(72, 46, 30, 0.18)';
+      ctx.beginPath();
+      ctx.arc(0, 4.8, 5.2, 0.15, Math.PI - 0.15);
+      ctx.fill();
+
+      ctx.strokeStyle = '#8b4e38';
+      ctx.lineWidth = 1.25;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-2.1 + ex * 0.4, 4.4 + ey * 0.25);
+      ctx.lineTo(2.1 + ex * 0.4, 4.4 + ey * 0.25);
+      ctx.stroke();
+    }
+  }
+
+  // Short rugged swept commando hair OR Dakat crimson bandana
+  if (opts.masked) {
+    ctx.fillStyle = opts.bandanaColor ?? '#dc2626';
+    ctx.strokeStyle = '#7f1d1d';
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(-8.6, -4);
+    ctx.quadraticCurveTo(0, -12, 8.6, -4);
+    ctx.lineTo(8.2, -2.5);
+    ctx.quadraticCurveTo(0, -5, -8.2, -2.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  } else {
+    ctx.fillStyle = opts.hairColor;
+    ctx.beginPath();
+    ctx.moveTo(-8.4, -3.5);
+    ctx.quadraticCurveTo(-9, -10.5, -2, -11.5);
+    ctx.lineTo(2.5, -12);
+    ctx.quadraticCurveTo(9.2, -10, 8.5, -3.5);
+    ctx.quadraticCurveTo(4, -6.2, 0, -5.8);
+    ctx.quadraticCurveTo(-4, -6.2, -8.4, -3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle tactical headband strip in player tunic accent
+    if (opts.bandanaColor) {
+      ctx.fillStyle = opts.bandanaColor;
+      ctx.fillRect(-7.8, -5.4, 15.6, 2);
+    }
+  }
+
+  ctx.restore();
+}
+
 function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): void {
   const isHit = now < e.hitFlashUntil;
-  const bob = Math.sin(now * 0.012 + e.x) * 2.5;
+  const bob = Math.sin(now * 0.012 + e.x) * 2.2;
 
   ctx.save();
   ctx.translate(e.x, e.y);
@@ -1367,43 +2026,50 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
     ctx.fillText('!', 0, -e.radius - 16);
   }
 
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
   ctx.beginPath();
-  ctx.ellipse(0, 10, e.radius * 0.9, e.radius * 0.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, 12, e.radius * 0.88, e.radius * 0.45, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (e.kind === 'dakat_queen') {
-    // DAKAT QUEEN ZARA (Rival Female Pirate Boss) — golden crown, crimson royal cloak, flowing dark hair & dual blades!
-    const dir = Math.cos(e.facing) >= 0 ? 1 : -1;
-    const aura = 0.25 + Math.sin(now * 0.008) * 0.12;
+    // DAKAT QUEEN ZARA — Realistic charismatic female pirate queen boss with flowing midnight hair, ruby crown & slit royal corsair coat
+    const hairSway = Math.sin(now * 0.006 + e.x) * 2.6;
+    const aura = 0.24 + Math.sin(now * 0.008) * 0.1;
 
-    // Crimson boss aura ring
     ctx.fillStyle = `rgba(244, 63, 94, ${aura.toFixed(3)})`;
     ctx.beginPath();
-    ctx.arc(0, 2, 30, 0, Math.PI * 2);
+    ctx.arc(0, 2, 32, 0, Math.PI * 2);
     ctx.fill();
 
     // Flowing royal crimson cloak behind her
     ctx.fillStyle = '#9f1239';
     ctx.strokeStyle = '#4c0519';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-14, -12 + bob);
-    ctx.lineTo(-19, 14 + bob);
-    ctx.lineTo(19, 14 + bob);
-    ctx.lineTo(14, -12 + bob);
+    ctx.moveTo(-11, -13 + bob);
+    ctx.quadraticCurveTo(-20 + hairSway * 0.5, 4 + bob, -18 + hairSway, 16 + bob);
+    ctx.quadraticCurveTo(0, 20 + bob, 18 + hairSway, 16 + bob);
+    ctx.quadraticCurveTo(20 + hairSway * 0.5, 4 + bob, 11, -13 + bob);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
+    // Slender high-booted legs with stride
+    const legSwing = Math.sin(now * 0.012 + e.x) * 2.6;
+    ctx.fillStyle = '#1f121c';
+    ctx.beginPath();
+    ctx.roundRect(-6.5, 7 + legSwing * 0.4, 4.2, 10, 2);
+    ctx.roundRect(2.3, 7 - legSwing * 0.4, 4.2, 10, 2);
+    ctx.fill();
+
     // Dual gilded pirate cutlasses
     for (const side of [-1, 1]) {
       ctx.save();
-      ctx.translate(side * 15, -4 + bob);
+      ctx.translate(side * 14, -4 + bob);
       ctx.rotate(e.state === 'attack' ? side * 1.25 : side * 0.42);
       ctx.fillStyle = '#f8fafc';
       ctx.strokeStyle = '#1e293b';
-      ctx.lineWidth = 1.6;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       ctx.moveTo(0, 0);
       ctx.quadraticCurveTo(side * 12, -8, side * 24, -2);
@@ -1417,74 +2083,82 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
       ctx.restore();
     }
 
-    // Royal corsair armor tunic with gold trim
-    ctx.fillStyle = isHit ? '#ffffff' : '#271224';
+    // Hourglass sculpted corsair bodice + flared battle skirt
+    ctx.fillStyle = isHit ? '#ffffff' : '#2a1226';
     ctx.strokeStyle = '#09090b';
-    ctx.lineWidth = 2.2;
-    ctx.fillRect(-13, -12 + bob, 26, 24);
-    ctx.strokeRect(-13, -12 + bob, 26, 24);
-    ctx.fillStyle = '#f5be3b';
-    ctx.fillRect(-13, 2 + bob, 26, 4);
-    ctx.fillRect(-3, -12 + bob, 6, 24);
-
-    // Flowing midnight hair behind head
-    ctx.fillStyle = '#181022';
-    ctx.fillRect(-13, -27 + bob, 26, 20);
-
-    // Head
-    ctx.fillStyle = isHit ? '#ffffff' : '#f1c29b';
-    ctx.fillRect(-10, -28 + bob, 20, 16);
-    ctx.strokeRect(-10, -28 + bob, 20, 16);
-
-    // Side hair locks
-    ctx.fillStyle = '#1f122e';
-    ctx.fillRect(-12, -26 + bob, 4, 15);
-    ctx.fillRect(8, -26 + bob, 4, 15);
-
-    // Golden Pirate Queen Crown with ruby gem
-    ctx.fillStyle = '#f5be3b';
-    ctx.strokeStyle = '#78350f';
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.moveTo(-10, -27 + bob);
-    ctx.lineTo(-9, -36 + bob);
-    ctx.lineTo(-4, -31 + bob);
-    ctx.lineTo(0, -38 + bob);
-    ctx.lineTo(4, -31 + bob);
-    ctx.lineTo(9, -36 + bob);
-    ctx.lineTo(10, -27 + bob);
+    ctx.moveTo(-9, -13 + bob);
+    ctx.quadraticCurveTo(-5.5, -2 + bob, -6.5, 1 + bob);
+    ctx.lineTo(-12.5, 13 + bob);
+    ctx.quadraticCurveTo(0, 16 + bob, 12.5, 13 + bob);
+    ctx.lineTo(6.5, 1 + bob);
+    ctx.quadraticCurveTo(5.5, -2 + bob, 9, -13 + bob);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    ctx.fillStyle = '#f43f5e';
-    ctx.fillRect(-2, -33 + bob, 4, 4);
 
-    // Fierce eyes & crimson lip accent
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(dir * 1 - 6, -21 + bob, 3.5, 3);
-    ctx.fillRect(dir * 1 + 2.5, -21 + bob, 3.5, 3);
-    ctx.fillStyle = '#e11d48';
-    ctx.fillRect(-3, -15 + bob, 6, 2);
+    // Golden corset trim & waist sash
+    ctx.fillStyle = '#f5be3b';
+    ctx.fillRect(-6.5, -0.5 + bob, 13, 2.8);
+    ctx.fillRect(-1.4, -12 + bob, 2.8, 12);
 
-    // Prominent Boss Nameplate
+    // Graceful arms
+    ctx.strokeStyle = isHit ? '#ffffff' : '#e9b796';
+    ctx.lineWidth = 3.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-8.5, -10 + bob);
+    ctx.lineTo(-13.5, -3 + bob);
+    ctx.moveTo(8.5, -10 + bob);
+    ctx.lineTo(13.5, -3 + bob);
+    ctx.stroke();
+
+    // Sculpted realistic female head with ruby crown
+    drawRealisticFemaleHead(ctx, {
+      y: -22 + bob,
+      skin: '#f0be99',
+      hairDark: '#191024',
+      hairSheen: 'rgba(192, 132, 252, 0.35)',
+      lipColor: '#e11d48',
+      eyeX: Math.cos(e.facing) * 1.4,
+      eyeY: Math.sin(e.facing) * 0.8,
+      hairSway,
+      adornment: 'queen_crown',
+      isHit,
+      scale: 1.08,
+    });
+
+    // Boss Nameplate
     ctx.font = '800 11px "Outfit", sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = 'rgba(15, 8, 12, 0.94)';
-    ctx.strokeText('DAKAT QUEEN ZARA', 0, -45);
+    ctx.strokeText('DAKAT QUEEN ZARA', 0, -47);
     ctx.fillStyle = '#fde047';
-    ctx.fillText('DAKAT QUEEN ZARA', 0, -45);
+    ctx.fillText('DAKAT QUEEN ZARA', 0, -47);
   } else if (e.kind === 'dakat') {
-    // ISLAND DAKAT (Sea Bandit Raider) — fierce voxel pirate with red bandanna, eye-mask & curved cutlass!
+    // ISLAND DAKAT (Realistic Muscular Male Sea Raider) — broad shoulders, tactical vest, crimson bandana & cutlass
     const dir = Math.cos(e.facing) >= 0 ? 1 : -1;
+    const legSwing = Math.sin(now * 0.012 + e.x) * 3;
 
-    // Curved steel cutlass machete held out aggressively
+    // Rugged combat boots & dark cargo pants
+    ctx.fillStyle = '#27272a';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.roundRect(-7, 6 + legSwing * 0.4, 5.2, 9, 2);
+    ctx.roundRect(1.8, 6 - legSwing * 0.4, 5.2, 9, 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Curved steel cutlass machete
     ctx.save();
-    ctx.translate(dir * 12, -3 + bob);
-    ctx.rotate(e.state === 'attack' ? dir * 1.1 : dir * 0.35);
+    ctx.translate(dir * 13, -3 + bob);
+    ctx.rotate(e.state === 'attack' ? dir * 1.15 : dir * 0.35);
     ctx.fillStyle = '#e2e8f0';
     ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.quadraticCurveTo(10, -6, 20, -2);
@@ -1497,40 +2171,68 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
     ctx.fillRect(-2, -3, 4, 8);
     ctx.restore();
 
-    // Dark bandit tunic + crimson waist sash
-    ctx.fillStyle = isHit ? '#ffffff' : '#1e1b22';
+    // Broad athletic male torso with tactical raider vest & crimson sash
+    ctx.fillStyle = isHit ? '#ffffff' : '#1f1d24';
     ctx.strokeStyle = '#09090b';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-10, -10 + bob, 20, 20);
-    ctx.strokeRect(-10, -10 + bob, 20, 20);
-    ctx.fillStyle = '#dc2626';
-    ctx.fillRect(-10, 2 + bob, 20, 4);
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(-11.5, -11 + bob);
+    ctx.lineTo(11.5, -11 + bob);
+    ctx.lineTo(8.5, 7 + bob);
+    ctx.lineTo(-8.5, 7 + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-    // Blocky head + crimson Dakat bandana & dark mask
-    ctx.fillStyle = isHit ? '#ffffff' : '#e0a97d';
-    ctx.fillRect(-9, -24 + bob, 18, 15);
-    ctx.strokeRect(-9, -24 + bob, 18, 15);
-    // Crimson head bandana with fluttering tails
+    // Crimson waist sash & cross-chest strap
     ctx.fillStyle = '#dc2626';
-    ctx.fillRect(-10, -26 + bob, 20, 7);
-    ctx.fillRect(dir * -14, -22 + bob, 5, 7);
-    // Black bandit face mask over mouth/nose
-    ctx.fillStyle = '#18181b';
-    ctx.fillRect(-9, -15 + bob, 18, 6);
-    // Intense eyes
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(-5, -19 + bob, 3, 2.5);
-    ctx.fillRect(2, -19 + bob, 3, 2.5);
+    ctx.fillRect(-8.8, 2 + bob, 17.6, 3.8);
+    ctx.strokeStyle = '#78350f';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(-8, -10 + bob);
+    ctx.lineTo(7, 3 + bob);
+    ctx.stroke();
 
-    // Crisp "DAKAT" label when active/chasing
+    // Muscular forearms
+    ctx.strokeStyle = isHit ? '#ffffff' : '#d69d72';
+    ctx.lineWidth = 4.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-10.5, -8 + bob);
+    ctx.lineTo(-13, 0 + bob);
+    ctx.moveTo(10.5, -8 + bob);
+    ctx.lineTo(13, -1 + bob);
+    ctx.stroke();
+
+    // Realistic masked male raider head + fluttering bandana tail
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.moveTo(dir * -8, -24 + bob);
+    ctx.lineTo(dir * -15, -18 + bob);
+    ctx.lineTo(dir * -11, -16 + bob);
+    ctx.closePath();
+    ctx.fill();
+
+    drawRealisticMaleHead(ctx, {
+      y: -20 + bob,
+      skin: '#dba47a',
+      hairColor: '#18181b',
+      bandanaColor: '#dc2626',
+      eyeX: Math.cos(e.facing) * 1.4,
+      eyeY: Math.sin(e.facing) * 0.8,
+      masked: true,
+      isHit,
+    });
+
     if (e.state !== 'idle') {
       ctx.font = '700 10px "Outfit", sans-serif';
       ctx.textAlign = 'center';
       ctx.lineWidth = 3;
       ctx.strokeStyle = 'rgba(15, 10, 10, 0.9)';
-      ctx.strokeText('ISLAND DAKAT', 0, -32);
+      ctx.strokeText('ISLAND DAKAT', 0, -35);
       ctx.fillStyle = '#fda4af';
-      ctx.fillText('ISLAND DAKAT', 0, -32);
+      ctx.fillText('ISLAND DAKAT', 0, -35);
     }
   } else if (e.kind === 'crab') {
     ctx.fillStyle = isHit ? '#ffffff' : '#ef4444';
@@ -1554,15 +2256,26 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
     ctx.fillStyle = isHit ? '#ffffff' : '#7c4a2d';
     ctx.strokeStyle = '#361f12';
     ctx.lineWidth = 2;
-    ctx.fillRect(-18, -12 + bob, 36, 22);
-    ctx.strokeRect(-18, -12 + bob, 36, 22);
+    ctx.beginPath();
+    ctx.ellipse(0, -1 + bob, 18, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
     const dir = Math.cos(e.facing) >= 0 ? 1 : -1;
     ctx.fillStyle = '#d6a488';
-    ctx.fillRect(dir * 12, -4 + bob, 9, 9);
+    ctx.beginPath();
+    ctx.ellipse(dir * 14, 0 + bob, 6, 5, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(dir * 18, -3 + bob, 5, 3);
+    ctx.beginPath();
+    ctx.moveTo(dir * 16, 1 + bob);
+    ctx.lineTo(dir * 22, -4 + bob);
+    ctx.lineTo(dir * 18, 3 + bob);
+    ctx.closePath();
+    ctx.fill();
     ctx.fillStyle = '#111';
-    ctx.fillRect(dir * 7, -8 + bob, 3, 3);
+    ctx.beginPath();
+    ctx.arc(dir * 8, -5 + bob, 2, 0, Math.PI * 2);
+    ctx.fill();
   } else if (e.kind === 'stalker') {
     ctx.fillStyle = isHit ? '#ffffff' : 'rgba(59, 16, 94, 0.92)';
     ctx.strokeStyle = '#c084fc';
@@ -1572,16 +2285,22 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#f472b6';
-    ctx.fillRect(-6, -8 + bob, 4, 4);
-    ctx.fillRect(2, -8 + bob, 4, 4);
+    ctx.beginPath();
+    ctx.arc(-4.5, -6 + bob, 2.3, 0, Math.PI * 2);
+    ctx.arc(4.5, -6 + bob, 2.3, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     ctx.fillStyle = isHit ? '#ffffff' : '#6b7280';
     ctx.strokeStyle = '#1f2937';
     ctx.lineWidth = 2.5;
-    ctx.fillRect(-22, -22 + bob, 44, 36);
-    ctx.strokeRect(-22, -22 + bob, 44, 36);
+    ctx.beginPath();
+    ctx.roundRect(-22, -22 + bob, 44, 36, 7);
+    ctx.fill();
+    ctx.stroke();
     ctx.fillStyle = '#f59e0b';
-    ctx.fillRect(-6, -10 + bob, 12, 12);
+    ctx.beginPath();
+    ctx.arc(0, -4 + bob, 7, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = '#fef08a';
     ctx.fillRect(-12, -16 + bob, 5, 4);
     ctx.fillRect(7, -16 + bob, 5, 4);
@@ -1590,7 +2309,7 @@ function drawEnemy(ctx: CanvasRenderingContext2D, e: EnemyEntity, now: number): 
   if (e.hp < e.maxHp || e.kind === 'dakat_queen') {
     const pct = Math.max(0, e.hp / e.maxHp);
     const barW = e.kind === 'dakat_queen' ? 56 : 36;
-    const barY = e.kind === 'dakat_queen' ? -e.radius - 18 : -e.radius - 13;
+    const barY = e.kind === 'dakat_queen' ? -e.radius - 20 : -e.radius - 15;
     ctx.fillStyle = 'rgba(15, 12, 10, 0.85)';
     ctx.fillRect(-barW / 2, barY, barW, 6);
     ctx.fillStyle = e.kind === 'dakat_queen' ? '#f5be3b' : '#fb7185';
@@ -1606,14 +2325,15 @@ function drawCompanionMaya(
   now: number
 ): void {
   const isSitting = comp.sittingFire;
-  const breath = Math.sin(now * 0.004) * 1.1;
+  const breath = Math.sin(now * 0.0038) * 1.1;
   const bob = isSitting ? breath : Math.sin(comp.walkCycle * 10) * 2;
+  const hairSway = Math.sin(now * 0.0045 + comp.x * 0.05) * (isSitting ? 1.4 : 2.6);
   const starlight = comp.bondLevel >= 3;
 
   ctx.save();
   ctx.translate(comp.x, comp.y);
 
-  // If trapped awaiting rescue, draw pulsing rose rescue ring!
+  // If trapped awaiting rescue, draw pulsing rose rescue ring; otherwise warm romantic rose aura
   if (!comp.rescued) {
     const pulse = 0.45 + Math.sin(now * 0.007) * 0.3;
     ctx.strokeStyle = `rgba(251, 113, 133, ${pulse.toFixed(3)})`;
@@ -1621,66 +2341,106 @@ function drawCompanionMaya(
     ctx.beginPath();
     ctx.arc(0, 0, 26 + Math.sin(now * 0.007) * 4, 0, Math.PI * 2);
     ctx.stroke();
-  } else if (starlight) {
-    // Subtle Starlight Bond aura at Lv 3+
-    const glow = 0.16 + Math.sin(now * 0.006) * 0.08;
-    ctx.fillStyle = `rgba(251, 113, 133, ${glow.toFixed(3)})`;
+  } else if (isSitting || comp.bondLevel >= 2) {
+    // Soft romantic golden-rose warmth halo & drifting petals around Captain Maya
+    const glow = (isSitting ? 0.24 : 0.14) + Math.sin(now * 0.005) * 0.06;
+    const halo = ctx.createRadialGradient(0, -6, 4, 0, -6, 28);
+    halo.addColorStop(0, `rgba(251, 113, 133, ${glow.toFixed(3)})`);
+    halo.addColorStop(0.6, `rgba(253, 224, 71, ${(glow * 0.45).toFixed(3)})`);
+    halo.addColorStop(1, 'rgba(251, 113, 133, 0)');
+    ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(0, 2, 22, 0, Math.PI * 2);
+    ctx.arc(0, -6, 28, 0, Math.PI * 2);
     ctx.fill();
+
+    // Subtle drifting rose petals / tiny heart glints when sitting warmly together at bonfire
+    if (isSitting || starlight) {
+      for (let i = 0; i < 3; i++) {
+        const phase = ((now * 0.00055 + i * 0.33) % 1);
+        const px = Math.sin(now * 0.003 + i * 2.4) * 14;
+        const py = -12 - phase * 26;
+        ctx.fillStyle = i === 1 ? `rgba(254, 240, 138, ${(1 - phase) * 0.85})` : `rgba(251, 113, 133, ${(1 - phase) * 0.85})`;
+        ctx.beginPath();
+        ctx.ellipse(px, py, 2.4, 1.4, phase * 3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  // Soft ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
   ctx.beginPath();
-  ctx.ellipse(0, isSitting ? 8 : 12, 13, 6.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, isSitting ? 8 : 13, 13, 6, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (isSitting) {
-    // Sitting warmly beside the player at the bonfire
-    ctx.fillStyle = '#3f352c';
-    ctx.strokeStyle = '#1c1917';
-    ctx.lineWidth = 1.6;
-    ctx.fillRect(-8, 2, 6, 8);
-    ctx.strokeRect(-8, 2, 6, 8);
-    ctx.fillRect(2, 2, 6, 8);
-    ctx.strokeRect(2, 2, 6, 8);
+    // Captain Maya seated gracefully beside the player behind the bonfire
+    const flicker = 0.2 + Math.sin(now * 0.018) * 0.07;
 
-    // Flowing dark hair back
-    ctx.fillStyle = '#2d1a14';
-    ctx.fillRect(-11, -22 + bob, 22, 18);
+    // Slender legs tucked comfortably toward the flames
+    ctx.fillStyle = '#472c26';
+    ctx.strokeStyle = '#1f1210';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.roundRect(-6.5, 2, 4.8, 8.5, 2.4);
+    ctx.roundRect(1.7, 2, 4.8, 8.5, 2.4);
+    ctx.fill();
+    ctx.stroke();
 
-    // Rose-coral navigator cloak & tunic
+    // Draped rose-coral navigator dress/skirt & fitted bodice
     ctx.fillStyle = '#e11d48';
-    ctx.fillRect(-10, -10 + bob, 20, 15);
-    ctx.strokeRect(-10, -10 + bob, 20, 15);
-    ctx.fillStyle = '#fde68a';
-    ctx.fillRect(-9, -10 + bob, 18, 3);
+    ctx.strokeStyle = '#4c0519';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-7.5, -11 + bob);
+    ctx.quadraticCurveTo(-5, -2 + bob, -6, 0 + bob);
+    ctx.lineTo(-10.5, 7 + bob);
+    ctx.quadraticCurveTo(0, 10 + bob, 10.5, 7 + bob);
+    ctx.lineTo(6, 0 + bob);
+    ctx.quadraticCurveTo(5, -2 + bob, 7.5, -11 + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
 
-    // Hands warming toward fire
+    // Golden silk waist sash & warm neckline
+    ctx.fillStyle = '#fde047';
+    ctx.fillRect(-6, -1 + bob, 12, 2.4);
     ctx.fillStyle = '#f8cfa6';
-    ctx.fillRect(-7, 1 + bob, 4.5, 5);
-    ctx.fillRect(2.5, 1 + bob, 4.5, 5);
+    ctx.beginPath();
+    ctx.ellipse(0, -10.5 + bob, 4.5, 2.2, 0, 0, Math.PI);
+    ctx.fill();
 
-    // Head + braided locks + coral hibiscus flower
-    ctx.fillStyle = '#f8cfa6';
-    ctx.fillRect(-8.5, -23 + bob, 17, 13);
-    ctx.strokeRect(-8.5, -23 + bob, 17, 13);
-    ctx.fillStyle = '#2d1a14';
-    ctx.fillRect(-9.5, -25 + bob, 19, 5);
-    ctx.fillRect(-10, -21 + bob, 3.5, 11);
-    ctx.fillRect(6.5, -21 + bob, 3.5, 11);
-    ctx.fillStyle = '#fb7185';
-    ctx.fillRect(4, -26 + bob, 5, 5);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(5.5, -24.5 + bob, 2, 2);
+    // Graceful arms & hands warming gently by the bonfire
+    const rub = Math.sin(now * 0.0055) * 1;
+    ctx.strokeStyle = '#f8cfa6';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-7.2, -8.5 + bob);
+    ctx.quadraticCurveTo(-9, -1 + bob, -4.2, 2.5 + bob + rub);
+    ctx.moveTo(7.2, -8.5 + bob);
+    ctx.quadraticCurveTo(9, -1 + bob, 4.2, 2.5 + bob - rub);
+    ctx.stroke();
 
-    // Warm eyes
-    ctx.fillStyle = '#1c1917';
-    ctx.fillRect(-4.5, -16 + bob, 2.5, 2.5);
-    ctx.fillRect(2, -16 + bob, 2.5, 2.5);
+    drawRealisticFemaleHead(ctx, {
+      y: -19 + bob,
+      skin: '#f6c8a2',
+      hairDark: '#2c1715',
+      hairSheen: 'rgba(253, 186, 116, 0.45)',
+      lipColor: '#e11d48',
+      eyeX: 0,
+      eyeY: 0.4,
+      hairSway,
+      adornment: 'hibiscus',
+    });
+
+    // Warm golden bonfire glow across her face & dress
+    ctx.fillStyle = `rgba(255, 170, 72, ${flicker.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(0, -4 + bob, 10, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
   } else {
-    // Navigator Bow held at side
+    // Active standing/adventuring Captain Maya with realistic feminine silhouette & recurve bow
     const bowAngle = comp.facing;
     ctx.save();
     ctx.translate(Math.cos(bowAngle) * 13, Math.sin(bowAngle) * 13 - 4 + bob);
@@ -1698,44 +2458,71 @@ function drawCompanionMaya(
     ctx.stroke();
     ctx.restore();
 
-    // Flowing hair silhouette behind shoulders
-    ctx.fillStyle = '#2d1a14';
-    ctx.fillRect(-11, -22 + bob, 22, 20);
+    // Slender legs & leather adventure boots animated smoothly
+    const legSwing = Math.sin(comp.walkCycle * 10) * 3.2;
+    ctx.fillStyle = '#f2bf96';
+    ctx.beginPath();
+    ctx.roundRect(-5.2, 4 + legSwing * 0.35, 3.6, 5.5, 1.8);
+    ctx.roundRect(1.6, 4 - legSwing * 0.35, 3.6, 5.5, 1.8);
+    ctx.fill();
+    ctx.fillStyle = '#4a2b20';
+    ctx.beginPath();
+    ctx.roundRect(-5.4, 8 + legSwing * 0.4, 4, 5.5, 1.8);
+    ctx.roundRect(1.4, 8 - legSwing * 0.4, 4, 5.5, 1.8);
+    ctx.fill();
 
-    // Animated legs
-    const legSwing = Math.sin(comp.walkCycle * 10) * 3;
-    ctx.fillStyle = '#442c24';
-    ctx.fillRect(-6.5, 6 + legSwing * 0.4, 4.5, 7);
-    ctx.fillRect(2, 6 - legSwing * 0.4, 4.5, 7);
-
-    // Navigator Rose-Gold Tunic & Sash
+    // Flowing rose-coral explorer tunic & pleated skirt with hourglass waist
     ctx.fillStyle = '#e11d48';
-    ctx.strokeStyle = '#1c1917';
-    ctx.lineWidth = 1.9;
-    ctx.fillRect(-9.5, -10 + bob, 19, 17);
-    ctx.strokeRect(-9.5, -10 + bob, 19, 17);
+    ctx.strokeStyle = '#4c0519';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-7.6, -11.5 + bob);
+    ctx.quadraticCurveTo(-5, -2.5 + bob, -5.8, 0 + bob);
+    ctx.lineTo(-10.8, 8.5 + bob);
+    ctx.quadraticCurveTo(0, 11.2 + bob, 10.8, 8.5 + bob);
+    ctx.lineTo(5.8, 0 + bob);
+    ctx.quadraticCurveTo(5, -2.5 + bob, 7.6, -11.5 + bob);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Golden silk sash & fluttering scarf tail
     ctx.fillStyle = '#fde047';
-    ctx.fillRect(-9.5, 1 + bob, 19, 3);
+    ctx.fillRect(-5.8, -1 + bob, 11.6, 2.5);
+    ctx.beginPath();
+    ctx.moveTo(4, 0.5 + bob);
+    ctx.quadraticCurveTo(9 + hairSway * 0.5, 4 + bob, 7 + hairSway, 9.5 + bob);
+    ctx.lineTo(4.5 + hairSway * 0.6, 9 + bob);
+    ctx.closePath();
+    ctx.fill();
 
-    // Head + braided locks + island hibiscus flower
-    ctx.fillStyle = '#f8cfa6';
-    ctx.fillRect(-8.5, -24 + bob, 17, 14);
-    ctx.strokeRect(-8.5, -24 + bob, 17, 14);
-    ctx.fillStyle = '#2d1a14';
-    ctx.fillRect(-9.5, -26 + bob, 19, 5);
-    ctx.fillRect(-10, -22 + bob, 3.5, 13);
-    ctx.fillRect(6.5, -22 + bob, 3.5, 13);
-    // Hibiscus hair blossom
-    ctx.fillStyle = '#fb7185';
-    ctx.fillRect(4, -27 + bob, 5, 5);
-    ctx.fillStyle = '#fef08a';
-    ctx.fillRect(5.5, -25.5 + bob, 2, 2);
+    // Warm neckline & graceful arms
+    ctx.fillStyle = '#f6c8a2';
+    ctx.beginPath();
+    ctx.ellipse(0, -11 + bob, 4.4, 2.2, 0, 0, Math.PI);
+    ctx.fill();
 
-    const ex = Math.cos(comp.facing) * 2.5;
-    const ey = Math.sin(comp.facing) * 1.4;
-    ctx.fillStyle = '#1c1917';
-    ctx.fillRect(ex - 4.5, -17 + bob + ey, 2.5, 2.5);
-    ctx.fillRect(ex + 2, -17 + bob + ey, 2.5, 2.5);
+    ctx.strokeStyle = '#f6c8a2';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-7.4, -9 + bob);
+    ctx.lineTo(-10.5, -2 + bob - legSwing * 0.3);
+    ctx.moveTo(7.4, -9 + bob);
+    ctx.lineTo(10.5, -2 + bob + legSwing * 0.3);
+    ctx.stroke();
+
+    drawRealisticFemaleHead(ctx, {
+      y: -20 + bob,
+      skin: '#f6c8a2',
+      hairDark: '#2c1715',
+      hairSheen: 'rgba(253, 186, 116, 0.45)',
+      lipColor: '#e11d48',
+      eyeX: Math.cos(comp.facing) * 1.4,
+      eyeY: Math.sin(comp.facing) * 0.8,
+      hairSway,
+      adornment: 'hibiscus',
+    });
   }
 
   // Companion Nameplate
@@ -1744,9 +2531,9 @@ function drawCompanionMaya(
   ctx.lineWidth = 3;
   ctx.strokeStyle = 'rgba(15, 12, 10, 0.9)';
   const tag = comp.rescued ? `${comp.name} · ♥${comp.bondLevel}` : `${comp.name} (Rescue!)`;
-  ctx.strokeText(tag, 0, -33);
+  ctx.strokeText(tag, 0, -37);
   ctx.fillStyle = comp.rescued ? '#fbcfe8' : '#fde047';
-  ctx.fillText(tag, 0, -33);
+  ctx.fillText(tag, 0, -37);
 
   // Floating Speech Bubble
   const activeSpeech =
@@ -1763,11 +2550,11 @@ function drawCompanionMaya(
     ctx.strokeStyle = '#fb7185';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.roundRect(-tw / 2, -62, tw, 22, 6);
+    ctx.roundRect(-tw / 2, -66, tw, 22, 6);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = '#fff1f2';
-    ctx.fillText(activeSpeech, 0, -47);
+    ctx.fillText(activeSpeech, 0, -51);
   }
 
   ctx.restore();
@@ -1798,9 +2585,11 @@ function drawSurvivor(
   }
 ): void {
   const style: AvatarStyle = p.avatarStyle ?? 'explorer';
+  const isFemale = style === 'heroine' || style === 'queen';
   const isSitting = p.activity === 'sitting_fire';
   const breath = Math.sin(p.now * 0.0035) * 1.1;
-  const bob = isSitting ? breath : Math.sin(p.walkCycle * 10) * 2.2;
+  const bob = isSitting ? breath : Math.sin(p.walkCycle * 10) * 2.1;
+  const hairSway = Math.sin(p.now * 0.0045 + p.x * 0.04) * (isSitting ? 1.4 : 2.6);
 
   ctx.save();
   ctx.translate(p.x, p.y);
@@ -1812,80 +2601,152 @@ function drawSurvivor(
     ctx.fill();
   }
 
-  // Ground shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.28)';
+  // Soft realistic ground shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.32)';
   ctx.beginPath();
-  ctx.ellipse(0, isSitting ? 8 : 12, 14, 7, 0, 0, Math.PI * 2);
+  ctx.ellipse(0, isSitting ? 8 : 13, 14, 6.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
   if (isSitting) {
-    // REALISTIC SEATED POSE BEHIND THE BONFIRE — seated on log, knees bent, hands warming toward the flames!
-    const flicker = 0.22 + Math.sin(p.now * 0.018) * 0.09;
+    // REALISTIC SEATED POSE BEHIND BONFIRE — distinct sculpted female vs. male anatomy warming hands by firelight!
+    const flicker = 0.22 + Math.sin(p.now * 0.018) * 0.08;
+    const rub = Math.sin(p.now * 0.006) * 1.1;
 
-    // Legs / boots tucked forward toward fire
-    ctx.fillStyle = '#3f352c';
-    ctx.strokeStyle = '#1c1917';
-    ctx.lineWidth = 1.8;
-    ctx.fillRect(-9, 2, 7, 9);
-    ctx.strokeRect(-9, 2, 7, 9);
-    ctx.fillRect(2, 2, 7, 9);
-    ctx.strokeRect(2, 2, 7, 9);
+    if (isFemale) {
+      // Royal crimson cape behind Island Queen
+      if (style === 'queen') {
+        ctx.fillStyle = '#be123c';
+        ctx.strokeStyle = '#4c0519';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(-9, -11 + bob);
+        ctx.lineTo(-14, 8 + bob);
+        ctx.lineTo(14, 8 + bob);
+        ctx.lineTo(9, -11 + bob);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
 
-    // Explorer backpack resting on back
-    ctx.fillStyle = '#8b5a2b';
-    ctx.fillRect(-11, -13 + bob, 22, 11);
-    ctx.strokeRect(-11, -13 + bob, 22, 11);
+      // Slender legs/boots tucked forward
+      ctx.fillStyle = '#472d25';
+      ctx.strokeStyle = '#1c1512';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.roundRect(-6.5, 2, 4.8, 8.5, 2.2);
+      ctx.roundRect(1.7, 2, 4.8, 8.5, 2.2);
+      ctx.fill();
+      ctx.stroke();
 
-    // Seated torso
-    ctx.fillStyle = p.color;
-    ctx.fillRect(-10, -11 + bob, 20, 16);
-    ctx.strokeRect(-10, -11 + bob, 20, 16);
-
-    // Hands stretched slightly forward warming by the bonfire flames!
-    const rub = Math.sin(p.now * 0.006) * 1.2;
-    ctx.fillStyle = '#fbd3a9';
-    ctx.fillRect(-8, 1 + bob + rub, 5, 6);
-    ctx.strokeRect(-8, 1 + bob + rub, 5, 6);
-    ctx.fillRect(3, 1 + bob - rub, 5, 6);
-    ctx.strokeRect(3, 1 + bob - rub, 5, 6);
-
-    // Blocky Minecraft-style head facing forward into firelight (with Heroine/Queen styling!)
-    if (style === 'heroine' || style === 'queen') {
-      ctx.fillStyle = '#331d15';
-      ctx.fillRect(-11, -24 + bob, 22, 16);
-    }
-    ctx.fillStyle = '#fbd3a9';
-    ctx.fillRect(-9, -24 + bob, 18, 14);
-    ctx.strokeRect(-9, -24 + bob, 18, 14);
-    if (style === 'heroine') {
-      ctx.fillStyle = '#331d15';
-      ctx.fillRect(-10, -26 + bob, 20, 5);
-      ctx.fillRect(-10, -21 + bob, 3, 11);
-      ctx.fillRect(7, -21 + bob, 3, 11);
-      ctx.fillStyle = '#fb7185';
-      ctx.fillRect(4, -27 + bob, 5, 5);
-    } else if (style === 'queen') {
-      ctx.fillStyle = '#291522';
-      ctx.fillRect(-10, -26 + bob, 20, 5);
-      ctx.fillRect(-10, -21 + bob, 3, 12);
-      ctx.fillRect(7, -21 + bob, 3, 12);
-      ctx.fillStyle = '#f5be3b';
-      ctx.fillRect(-7, -30 + bob, 14, 5);
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-2, -29 + bob, 4, 3);
-    } else {
+      // Draped fitted explorer tunic & flared skirt
       ctx.fillStyle = p.color;
-      ctx.fillRect(-9, -25 + bob, 18, 5);
-    }
-    ctx.fillStyle = '#1c1917';
-    ctx.fillRect(-5, -17 + bob, 2.5, 2.5);
-    ctx.fillRect(2.5, -17 + bob, 2.5, 2.5);
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-7.8, -11 + bob);
+      ctx.quadraticCurveTo(-5, -2 + bob, -6, 0 + bob);
+      ctx.lineTo(-10.5, 7 + bob);
+      ctx.quadraticCurveTo(0, 10 + bob, 10.5, 7 + bob);
+      ctx.lineTo(6, 0 + bob);
+      ctx.quadraticCurveTo(5, -2 + bob, 7.8, -11 + bob);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
 
-    // Realistic flickering warm orange firelight cast onto the front of face, tunic & hands!
-    ctx.fillStyle = `rgba(255, 165, 60, ${flicker.toFixed(3)})`;
-    ctx.fillRect(-9, -18 + bob, 18, 25);
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(-6, -1 + bob, 12, 2.4);
+      ctx.fillStyle = '#fbd3a9';
+      ctx.beginPath();
+      ctx.ellipse(0, -10.5 + bob, 4.4, 2.2, 0, 0, Math.PI);
+      ctx.fill();
+
+      // Graceful arms warming hands toward fire
+      ctx.strokeStyle = '#fbd3a9';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-7.4, -8.5 + bob);
+      ctx.quadraticCurveTo(-9, -1 + bob, -4.2, 2.5 + bob + rub);
+      ctx.moveTo(7.4, -8.5 + bob);
+      ctx.quadraticCurveTo(9, -1 + bob, 4.2, 2.5 + bob - rub);
+      ctx.stroke();
+
+      drawRealisticFemaleHead(ctx, {
+        y: -19 + bob,
+        skin: '#f8cba4',
+        hairDark: style === 'queen' ? '#241221' : '#311b14',
+        hairSheen: style === 'queen' ? 'rgba(245, 190, 59, 0.35)' : 'rgba(253, 186, 116, 0.4)',
+        lipColor: style === 'queen' ? '#e11d48' : '#f43f5e',
+        eyeX: 0,
+        eyeY: 0.4,
+        hairSway,
+        adornment: style === 'queen' ? 'tiara' : 'hibiscus',
+      });
+    } else {
+      // Rugged Male Commando seated behind bonfire
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(-8.5, 2, 6.2, 9, 2.5);
+      ctx.roundRect(2.3, 2, 6.2, 9, 2.5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Tactical backpack resting behind shoulders
+      ctx.fillStyle = '#6b4728';
+      ctx.beginPath();
+      ctx.roundRect(-12, -12 + bob, 24, 11, 3);
+      ctx.fill();
+      ctx.stroke();
+
+      // Broad athletic torso with tactical vest
+      ctx.fillStyle = p.color;
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-11, -11 + bob);
+      ctx.lineTo(11, -11 + bob);
+      ctx.lineTo(8.5, 5 + bob);
+      ctx.lineTo(-8.5, 5 + bob);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Chest harness & belt
+      ctx.fillStyle = '#292524';
+      ctx.fillRect(-7.5, -10 + bob, 3, 13);
+      ctx.fillRect(4.5, -10 + bob, 3, 13);
+      ctx.fillRect(-8.5, 1 + bob, 17, 3);
+
+      // Strong forearms warming hands by fire
+      ctx.strokeStyle = '#f0be96';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-10, -8 + bob);
+      ctx.quadraticCurveTo(-11, -0.5 + bob, -5, 2.8 + bob + rub);
+      ctx.moveTo(10, -8 + bob);
+      ctx.quadraticCurveTo(11, -0.5 + bob, 5, 2.8 + bob - rub);
+      ctx.stroke();
+
+      drawRealisticMaleHead(ctx, {
+        y: -19 + bob,
+        skin: '#e9b68e',
+        hairColor: '#251a15',
+        bandanaColor: p.color,
+        eyeX: 0,
+        eyeY: 0.4,
+      });
+    }
+
+    // Flickering warm orange bonfire glow cast across front of character
+    ctx.fillStyle = `rgba(255, 168, 64, ${flicker.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.ellipse(0, -3 + bob, 11, 15, 0, 0, Math.PI * 2);
+    ctx.fill();
   } else {
-    // Active standing/walking voxel-styled survivor
+    // Active standing/walking realistic Free Fire–style survivor
     if (p.swingProgress > 0) {
       const arcAlpha = Math.sin(p.swingProgress * Math.PI) * 0.72;
       const radius = p.toolTier === 3 ? 52 : p.toolTier === 2 ? 44 : 38;
@@ -1902,113 +2763,182 @@ function drawSurvivor(
       ctx.stroke();
     }
 
-    const swingOffset = p.swingProgress > 0 ? Math.sin(p.swingProgress * Math.PI) * 1.45 - 0.65 : 0.3;
+    const swingOffset =
+      p.swingProgress > 0 ? Math.sin(p.swingProgress * Math.PI) * 1.45 - 0.65 : 0.3;
     const toolAngle = p.facing + swingOffset;
     ctx.save();
     ctx.translate(Math.cos(toolAngle) * 14, Math.sin(toolAngle) * 14 - 4 + bob);
     ctx.rotate(toolAngle);
     ctx.strokeStyle = '#784824';
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 3.8;
     ctx.beginPath();
     ctx.moveTo(0, 0);
     ctx.lineTo(18, 0);
     ctx.stroke();
-    ctx.fillStyle = p.toolTier === 3 ? '#c084fc' : p.toolTier === 2 ? '#cbd5e1' : '#94a3b8';
+    ctx.fillStyle = p.toolTier === 3 ? '#c084fc' : p.toolTier === 2 ? '#e2e8f0' : '#94a3b8';
     ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1.5;
-    ctx.fillRect(14, -7, 8, 14);
-    ctx.strokeRect(14, -7, 8, 14);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(13, -6);
+    ctx.lineTo(22, -4);
+    ctx.lineTo(22, 6);
+    ctx.lineTo(13, 8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
     ctx.restore();
 
-    // Explorer backpack
-    ctx.fillStyle = '#8b5a2b';
-    ctx.strokeStyle = '#3b2411';
-    ctx.lineWidth = 1.8;
-    ctx.fillRect(-13, -10 + bob, 9, 14);
-    ctx.strokeRect(-13, -10 + bob, 9, 14);
+    const legSwing = Math.sin(p.walkCycle * 10) * 3.2;
 
-    // Blocky legs animated with walk cycle
-    const legSwing = Math.sin(p.walkCycle * 10) * 3;
-    ctx.fillStyle = '#3f352c';
-    ctx.fillRect(-7, 6 + legSwing * 0.4, 5, 7);
-    ctx.fillRect(2, 6 - legSwing * 0.4, 5, 7);
+    if (isFemale) {
+      // Royal crimson flowing cape for Island Queen
+      if (style === 'queen') {
+        ctx.fillStyle = '#be123c';
+        ctx.strokeStyle = '#4c0519';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(-9, -11 + bob);
+        ctx.quadraticCurveTo(-16 + hairSway * 0.5, 3 + bob, -15 + hairSway, 13 + bob);
+        ctx.quadraticCurveTo(0, 16 + bob, 15 + hairSway, 13 + bob);
+        ctx.quadraticCurveTo(16 + hairSway * 0.5, 3 + bob, 9, -11 + bob);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      }
 
-    // Royal cape for Island Queen or flowing hair back for Heroine
-    if (style === 'queen') {
-      ctx.fillStyle = '#be123c';
-      ctx.strokeStyle = '#4c0519';
-      ctx.lineWidth = 1.6;
-      ctx.fillRect(-12, -8 + bob, 24, 18);
-      ctx.strokeRect(-12, -8 + bob, 24, 18);
-    }
-    if (style === 'heroine' || style === 'queen') {
-      ctx.fillStyle = style === 'queen' ? '#291522' : '#331d15';
-      ctx.fillRect(-11, -24 + bob, 22, 20);
-    }
-
-    // Blocky tunic body
-    ctx.fillStyle = p.isHurt ? '#ffffff' : p.color;
-    ctx.strokeStyle = '#1c1917';
-    ctx.lineWidth = 2;
-    ctx.fillRect(-10, -10 + bob, 20, 18);
-    ctx.strokeRect(-10, -10 + bob, 20, 18);
-    if (style === 'heroine' || style === 'queen') {
-      // Gold waist sash accent
-      ctx.fillStyle = '#fde047';
-      ctx.fillRect(-10, 1 + bob, 20, 3);
-    }
-
-    // Blocky Minecraft-inspired head + Heroine/Queen/Explorer headgear
-    ctx.fillStyle = p.isHurt ? '#ffffff' : '#fbd3a9';
-    ctx.fillRect(-9, -25 + bob, 18, 15);
-    ctx.strokeRect(-9, -25 + bob, 18, 15);
-
-    if (style === 'heroine') {
-      ctx.fillStyle = '#331d15';
-      ctx.fillRect(-10, -27 + bob, 20, 5);
-      ctx.fillRect(-10.5, -22 + bob, 3.5, 13);
-      ctx.fillRect(7, -22 + bob, 3.5, 13);
-      // Hibiscus blossom hair clip
-      ctx.fillStyle = '#fb7185';
-      ctx.fillRect(4, -28 + bob, 5, 5);
-      ctx.fillStyle = '#fef08a';
-      ctx.fillRect(5.5, -26.5 + bob, 2, 2);
-    } else if (style === 'queen') {
-      ctx.fillStyle = '#291522';
-      ctx.fillRect(-10, -27 + bob, 20, 5);
-      ctx.fillRect(-10.5, -22 + bob, 3.5, 13);
-      ctx.fillRect(7, -22 + bob, 3.5, 13);
-      // Golden Island Queen Tiara
-      ctx.fillStyle = '#f5be3b';
-      ctx.strokeStyle = '#78350f';
-      ctx.lineWidth = 1.4;
+      // Slender feminine legs & laced adventure boots
+      ctx.fillStyle = p.isHurt ? '#ffffff' : '#f2c199';
       ctx.beginPath();
-      ctx.moveTo(-8, -26 + bob);
-      ctx.lineTo(-7, -33 + bob);
-      ctx.lineTo(-3, -29 + bob);
-      ctx.lineTo(0, -35 + bob);
-      ctx.lineTo(3, -29 + bob);
-      ctx.lineTo(7, -33 + bob);
-      ctx.lineTo(8, -26 + bob);
+      ctx.roundRect(-5.2, 4 + legSwing * 0.35, 3.6, 5.5, 1.8);
+      ctx.roundRect(1.6, 4 - legSwing * 0.35, 3.6, 5.5, 1.8);
+      ctx.fill();
+      ctx.fillStyle = style === 'queen' ? '#3b1526' : '#4a2b20';
+      ctx.beginPath();
+      ctx.roundRect(-5.4, 8 + legSwing * 0.4, 4, 5.8, 1.8);
+      ctx.roundRect(1.4, 8 - legSwing * 0.4, 4, 5.8, 1.8);
+      ctx.fill();
+
+      // Hourglass sculpted tunic bodice + flared pleated skirt
+      ctx.fillStyle = p.isHurt ? '#ffffff' : p.color;
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-7.8, -11.5 + bob);
+      ctx.quadraticCurveTo(-5, -2.5 + bob, -5.8, 0 + bob);
+      ctx.lineTo(-10.8, 8.5 + bob);
+      ctx.quadraticCurveTo(0, 11.4 + bob, 10.8, 8.5 + bob);
+      ctx.lineTo(5.8, 0 + bob);
+      ctx.quadraticCurveTo(5, -2.5 + bob, 7.8, -11.5 + bob);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
-      ctx.fillStyle = '#38bdf8';
-      ctx.fillRect(-1.5, -31 + bob, 3, 3);
-    } else {
-      ctx.fillStyle = p.color;
-      ctx.fillRect(-9, -26 + bob, 18, 5);
-    }
 
-    const ex = Math.cos(p.facing) * 2.8;
-    const ey = Math.sin(p.facing) * 1.6;
-    ctx.fillStyle = '#1c1917';
-    ctx.fillRect(ex - 4.5, -18 + bob + ey, 2.5, 2.5);
-    ctx.fillRect(ex + 2, -18 + bob + ey, 2.5, 2.5);
+      // Golden waist sash & soft neckline
+      ctx.fillStyle = '#fde047';
+      ctx.fillRect(-5.8, -1 + bob, 11.6, 2.5);
+      ctx.fillStyle = p.isHurt ? '#ffffff' : '#f8cba4';
+      ctx.beginPath();
+      ctx.ellipse(0, -11 + bob, 4.4, 2.2, 0, 0, Math.PI);
+      ctx.fill();
+
+      // Graceful arms swinging in stride
+      ctx.strokeStyle = p.isHurt ? '#ffffff' : '#f8cba4';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-7.5, -9 + bob);
+      ctx.lineTo(-10.8, -2 + bob - legSwing * 0.35);
+      ctx.moveTo(7.5, -9 + bob);
+      ctx.lineTo(10.8, -2 + bob + legSwing * 0.35);
+      ctx.stroke();
+
+      drawRealisticFemaleHead(ctx, {
+        y: -20 + bob,
+        skin: '#f8cba4',
+        hairDark: style === 'queen' ? '#241221' : '#311b14',
+        hairSheen: style === 'queen' ? 'rgba(245, 190, 59, 0.38)' : 'rgba(253, 186, 116, 0.42)',
+        lipColor: style === 'queen' ? '#e11d48' : '#f43f5e',
+        eyeX: Math.cos(p.facing) * 1.4,
+        eyeY: Math.sin(p.facing) * 0.8,
+        hairSway,
+        adornment: style === 'queen' ? 'tiara' : 'hibiscus',
+        isHit: p.isHurt,
+      });
+    } else {
+      // Realistic Athletic Male Tactical Commando (Free Fire–inspired silhouette)
+      // Tactical backpack
+      ctx.fillStyle = '#6b4728';
+      ctx.strokeStyle = '#2d1c0d';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.roundRect(-13, -10 + bob, 7.5, 13, 2.5);
+      ctx.fill();
+      ctx.stroke();
+
+      // Sturdy cargo trousers & combat boots
+      ctx.fillStyle = '#334155';
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(-7, 5 + legSwing * 0.4, 5.4, 9, 2);
+      ctx.roundRect(1.6, 5 - legSwing * 0.4, 5.4, 9, 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = '#1c1917';
+      ctx.fillRect(-7, 11.5 + legSwing * 0.4, 5.4, 2.8);
+      ctx.fillRect(1.6, 11.5 - legSwing * 0.4, 5.4, 2.8);
+
+      // Broad V-taper masculine torso & tactical vest
+      ctx.fillStyle = p.isHurt ? '#ffffff' : p.color;
+      ctx.strokeStyle = '#1c1917';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-11.5, -11.5 + bob);
+      ctx.lineTo(11.5, -11.5 + bob);
+      ctx.lineTo(8.4, 6.5 + bob);
+      ctx.lineTo(-8.4, 6.5 + bob);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Dark tactical chest rig & utility belt pouches
+      ctx.fillStyle = '#27272a';
+      ctx.fillRect(-7.5, -10.5 + bob, 3.2, 13.5);
+      ctx.fillRect(4.3, -10.5 + bob, 3.2, 13.5);
+      ctx.fillRect(-8.6, 2.2 + bob, 17.2, 3.4);
+      ctx.fillStyle = '#f5b841';
+      ctx.fillRect(-2, 2.6 + bob, 4, 2.6);
+
+      // Strong muscular arms
+      ctx.strokeStyle = p.isHurt ? '#ffffff' : '#e9b68e';
+      ctx.lineWidth = 4.3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-10.5, -8.5 + bob);
+      ctx.lineTo(-13, -1 + bob - legSwing * 0.35);
+      ctx.moveTo(10.5, -8.5 + bob);
+      ctx.lineTo(13, -1 + bob + legSwing * 0.35);
+      ctx.stroke();
+
+      drawRealisticMaleHead(ctx, {
+        y: -20 + bob,
+        skin: '#e9b68e',
+        hairColor: '#251a15',
+        bandanaColor: p.color,
+        eyeX: Math.cos(p.facing) * 1.4,
+        eyeY: Math.sin(p.facing) * 0.8,
+        isHit: p.isHurt,
+      });
+    }
 
     if (p.hasLantern) {
       ctx.fillStyle = '#fde047';
-      ctx.fillRect(9, -4 + bob, 5, 6);
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.roundRect(9, -4 + bob, 5, 6.5, 1.5);
+      ctx.fill();
+      ctx.stroke();
     }
   }
 
@@ -2019,7 +2949,7 @@ function drawSurvivor(
     ctx.lineWidth = 3;
     ctx.strokeStyle = 'rgba(15,12,10,0.88)';
     const label = isSitting ? `${p.name} (Warming Up)` : p.name;
-    const labelY = p.isRival ? -39 : -32;
+    const labelY = p.isRival ? -42 : -36;
     ctx.strokeText(label, 0, labelY);
     ctx.fillStyle = p.isRival ? '#fda4af' : '#f8f2e8';
     ctx.fillText(label, 0, labelY);
@@ -2027,9 +2957,9 @@ function drawSurvivor(
     if (p.isRival && p.hp !== undefined && p.maxHp) {
       const pct = Math.max(0, Math.min(1, p.hp / p.maxHp));
       ctx.fillStyle = 'rgba(15, 12, 10, 0.86)';
-      ctx.fillRect(-19, -34, 38, 6);
+      ctx.fillRect(-19, -37, 38, 6);
       ctx.fillStyle = pct > 0.45 ? '#fb7185' : '#ef4444';
-      ctx.fillRect(-18, -33, 36 * pct, 4);
+      ctx.fillRect(-18, -36, 36 * pct, 4);
     }
 
     if (p.pingText) {
@@ -2038,11 +2968,11 @@ function drawSurvivor(
       ctx.strokeStyle = p.color;
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.roundRect(-tw / 2, -68, tw, 22, 6);
+      ctx.roundRect(-tw / 2, -72, tw, 22, 6);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fff8eb';
-      ctx.fillText(p.pingText, 0, -53);
+      ctx.fillText(p.pingText, 0, -57);
     }
   }
 

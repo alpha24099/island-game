@@ -133,7 +133,7 @@ export function generateIslandWorld(seed: number, islandIndex = 0): GeneratedWor
   const enemies: EnemyEntity[] = [];
 
   const spawn = getSpawnPoint();
-  const hpScale = islandIndex === 0 ? 1 : islandIndex === 1 ? 1.25 : islandIndex === 2 ? 1.5 : 1.8;
+  const hpScale = islandIndex === 0 ? 1.1 : islandIndex === 1 ? 1.4 : islandIndex === 2 ? 1.75 : 2.15;
 
   const isTooCloseToNodes = (x: number, y: number, minDist: number): boolean => {
     for (const n of nodes) {
@@ -356,11 +356,15 @@ export function generateIslandWorld(seed: number, islandIndex = 0): GeneratedWor
     { kind: 'guardian', x: 2430, y: 1200 },
     { kind: 'guardian', x: 1660, y: 760 },
     { kind: 'stalker', x: 950, y: 1050 },
-    // Island Dakats (bandit raiders patrolling Shipwreck Cove & Jungle trails)
+    // Island Dakats (bandit raiders patrolling Shipwreck Cove, Beaches & Jungle trails)
     { kind: 'dakat', x: 890, y: 1760 },
     { kind: 'dakat', x: 1080, y: 1920 },
     { kind: 'dakat', x: 1920, y: 1860 },
     { kind: 'dakat', x: 2080, y: 1500 },
+    { kind: 'dakat', x: 1450, y: 1880 },
+    { kind: 'dakat', x: 1740, y: 1480 },
+    { kind: 'boar', x: 1120, y: 1620 },
+    { kind: 'stalker', x: 1480, y: 980 },
   ];
 
   if (islandIndex >= 1) {
@@ -368,7 +372,8 @@ export function generateIslandWorld(seed: number, islandIndex = 0): GeneratedWor
     enemySpecs.push(
       { kind: 'dakat_queen', x: 1680, y: 980 },
       { kind: 'dakat', x: 1580, y: 1020 },
-      { kind: 'dakat', x: 1780, y: 1020 }
+      { kind: 'dakat', x: 1780, y: 1020 },
+      { kind: 'dakat', x: 1680, y: 1110 }
     );
   }
 
@@ -387,12 +392,12 @@ export function createEnemy(
   hpScale = 1
 ): EnemyEntity {
   const stats: Record<EnemyEntity['kind'], { hp: number; radius: number }> = {
-    crab: { hp: 45, radius: 16 },
-    boar: { hp: 85, radius: 20 },
-    stalker: { hp: 105, radius: 20 },
-    guardian: { hp: 160, radius: 26 },
-    dakat: { hp: 115, radius: 19 },
-    dakat_queen: { hp: 310, radius: 24 },
+    crab: { hp: 55, radius: 16 },
+    boar: { hp: 105, radius: 20 },
+    stalker: { hp: 130, radius: 20 },
+    guardian: { hp: 200, radius: 26 },
+    dakat: { hp: 145, radius: 19 },
+    dakat_queen: { hp: 420, radius: 24 },
   };
   const s = stats[kind];
   const scaledHp = Math.round(s.hp * hpScale);

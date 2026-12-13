@@ -10,11 +10,55 @@ import {
   signOut,
   type User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  initializeFirestore,
+  type FirestoreSettings,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
+function isMobileOrCellularClient(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/Android|iPhone|iPad|iPod|Mobile|Opera Mini|IEMobile/i.test(ua)) {
+    return true;
+  }
+  const conn = (
+    navigator as Navigator & {
+      connection?: { type?: string; effectiveType?: string; saveData?: boolean };
+    }
+  ).connection;
+  if (
+    conn &&
+    (conn.type === 'cellular' ||
+      conn.saveData ||
+      conn.effectiveType === '2g' ||
+      conn.effectiveType === 'slow-2g' ||
+      conn.effectiveType === '3g')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Android mobile data carriers (CGNAT / transparent proxies / IPv4-IPv6 switching)
+// frequently stall default WebChannel streaming. Force long-polling on mobile/cellular
+// and auto-detect long-polling on desktop, always disabling fetch streams for compatibility.
+const firestoreSettings: FirestoreSettings = isMobileOrCellularClient()
+  ? {
+      experimentalForceLongPolling: true,
+    }
+  : {
+      experimentalAutoDetectLongPolling: true,
+    };
+
+export const db = initializeFirestore(
+  app,
+  firestoreSettings,
+  firebaseConfig.firestoreDatabaseId
+);
 export const auth = getAuth(app);
 
 export enum OperationType {
@@ -41,6 +85,16 @@ export interface FirestoreErrorInfo {
       email?: string | null;
     }[];
   };
+}
+
+export function isPermissionFirestoreError(error: unknown): boolean {
+  const code = (error as { code?: string } | null)?.code || '';
+  const message = error instanceof Error ? error.message : String(error ?? '');
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    /Missing or insufficient permissions|PERMISSION_DENIED/i.test(message)
+  );
 }
 
 export function handleFirestoreError(
@@ -70,11 +124,14 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore initial probe offline (mobile data may still be negotiating).');
     }
   }
 }

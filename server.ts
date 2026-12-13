@@ -34,9 +34,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 interface ClientTransport {
-  kind: 'ws' | 'sse';
+  kind: 'ws' | 'sse' | 'poll';
   ws?: WebSocket;
   sseRes?: Response;
+  pollQueue?: ServerMessage[];
   lastSeenAt: number;
   alivePing?: boolean;
 }
@@ -205,7 +206,27 @@ function getOrCreateRoom(requestedCode?: string): RoomState {
   return room;
 }
 
+function enqueuePollMessage(transport: ClientTransport, msg: ServerMessage): void {
+  if (!transport.pollQueue) transport.pollQueue = [];
+  // Replace older players_sync snapshot so slow mobile data queues stay compact and fresh
+  if (msg.type === 'players_sync') {
+    const existingIdx = transport.pollQueue.findIndex((m) => m.type === 'players_sync');
+    if (existingIdx >= 0) {
+      transport.pollQueue[existingIdx] = msg;
+      return;
+    }
+  }
+  transport.pollQueue.push(msg);
+  if (transport.pollQueue.length > 60) {
+    transport.pollQueue.shift();
+  }
+}
+
 function sendToTransport(transport: ClientTransport, msg: ServerMessage): void {
+  if (transport.kind === 'poll') {
+    enqueuePollMessage(transport, msg);
+    return;
+  }
   const payload = JSON.stringify(msg);
   if (transport.kind === 'ws' && transport.ws) {
     if (transport.ws.readyState === WebSocket.OPEN) {
@@ -221,9 +242,14 @@ function sendToTransport(transport: ClientTransport, msg: ServerMessage): void {
 }
 
 function broadcast(room: RoomState, msg: ServerMessage, excludePlayerId?: string): void {
-  const payload = JSON.stringify(msg);
+  let payload: string | null = null;
   for (const [pid, transport] of room.clients.entries()) {
     if (excludePlayerId && pid === excludePlayerId) continue;
+    if (transport.kind === 'poll') {
+      enqueuePollMessage(transport, msg);
+      continue;
+    }
+    if (payload === null) payload = JSON.stringify(msg);
     if (transport.kind === 'ws' && transport.ws) {
       if (transport.ws.readyState === WebSocket.OPEN) {
         transport.ws.send(payload);
@@ -1170,8 +1196,9 @@ setInterval(() => {
   }
 }, TICK_MS);
 
-// Keepalive heartbeat for WebSockets & SSE streams (prevents Cloud Run / proxy idle disconnects)
+// Keepalive heartbeat for WebSockets, SSE streams, and mobile HTTP polling clients
 setInterval(() => {
+  const now = Date.now();
   for (const [code, room] of rooms.entries()) {
     for (const [pid, transport] of room.clients.entries()) {
       if (transport.kind === 'ws' && transport.ws) {
@@ -1190,6 +1217,10 @@ setInterval(() => {
         } catch {
           removePlayerFromRoom(code, pid);
         }
+      } else if (transport.kind === 'poll') {
+        if (now - transport.lastSeenAt > 45000) {
+          removePlayerFromRoom(code, pid);
+        }
       }
     }
   }
@@ -1201,6 +1232,12 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json());
+
+  // Cache static image assets on mobile devices so reloads over cellular are instant
+  app.use('/src/assets', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    next();
+  });
 
   // Health & active room lookup endpoints
   app.get('/api/health', (_req, res) => {
@@ -1234,12 +1271,17 @@ async function startServer() {
     });
   });
 
-  // HTTP + SSE Real-Time Fallback Transport (guarantees multiplayer works even when proxies block WebSockets)
+  // HTTP + SSE / Pure HTTP Poll Real-Time Fallback Transport
+  // Guarantees multiplayer works even when mobile carrier proxies block WebSockets and buffer SSE
   app.post('/api/mp/join', (req, res) => {
-    const body = req.body as { roomCode?: string; playerName?: string; color?: string } | undefined;
+    const body = req.body as
+      | { roomCode?: string; playerName?: string; color?: string; mode?: 'sse' | 'poll' }
+      | undefined;
     const room = getOrCreateRoom(body?.roomCode);
+    const usePoll = body?.mode === 'poll';
     const transport: ClientTransport = {
-      kind: 'sse',
+      kind: usePoll ? 'poll' : 'sse',
+      pollQueue: [],
       lastSeenAt: Date.now(),
     };
     const { welcomeMsg } = joinPlayerToRoom(
@@ -1267,15 +1309,37 @@ async function startServer() {
     res.setHeader('X-Accel-Buffering', 'no');
     res.flushHeaders?.();
 
+    transport.kind = 'sse';
     transport.sseRes = res;
     transport.lastSeenAt = Date.now();
     res.write(': connected\n\n');
 
     req.on('close', () => {
-      if (transport.sseRes === res) {
-        removePlayerFromRoom(roomCode, playerId);
+      if (transport.kind === 'sse' && transport.sseRes === res) {
+        // Keep room slot alive briefly as poll transport in case mobile data switches from SSE to polling
+        transport.kind = 'poll';
+        transport.sseRes = undefined;
+        transport.pollQueue = transport.pollQueue || [];
+        transport.lastSeenAt = Date.now();
       }
     });
+  });
+
+  app.get('/api/mp/poll', (req, res) => {
+    const roomCode = String(req.query.room || '').trim().toUpperCase();
+    const playerId = String(req.query.playerId || '').trim();
+    const room = rooms.get(roomCode);
+    const transport = room?.clients.get(playerId);
+    if (!room || !transport) {
+      res.status(404).json({ ok: false, messages: [] });
+      return;
+    }
+    transport.kind = 'poll';
+    transport.sseRes = undefined;
+    transport.lastSeenAt = Date.now();
+    const messages = transport.pollQueue ? transport.pollQueue.splice(0) : [];
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, messages });
   });
 
   app.post('/api/mp/action', (req, res) => {
@@ -1287,9 +1351,13 @@ async function startServer() {
     const roomCode = (body?.roomCode || '').trim().toUpperCase();
     const playerId = (body?.playerId || '').trim();
     const room = rooms.get(roomCode);
+    const transport = room?.clients.get(playerId);
     if (!room || !playerId || !body?.msg) {
       res.status(404).json({ ok: false });
       return;
+    }
+    if (transport) {
+      transport.lastSeenAt = Date.now();
     }
     handleRoomAction(room, playerId, body.msg);
     res.json({ ok: true });

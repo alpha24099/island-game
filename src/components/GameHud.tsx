@@ -43,6 +43,7 @@ import {
   StructureKind,
 } from '../shared/types.ts';
 import { HudSnapshot, SurvivalGameEngine, ToastNotice } from '../game/engine.ts';
+import { CHARACTER_PORTRAITS } from '../game/portraits.ts';
 import { Minimap } from './Minimap.tsx';
 import { TouchControls } from './TouchControls.tsx';
 
@@ -194,6 +195,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 }) => {
   const [copiedCode, setCopiedCode] = useState(false);
   const [showPingMenu, setShowPingMenu] = useState(false);
+  const [mayaImgError, setMayaImgError] = useState(false);
   const currentIsland = ISLAND_MAPS[hud.currentIslandIndex] ?? ISLAND_MAPS[0];
 
   const match = hud.match;
@@ -451,7 +453,20 @@ export const GameHud: React.FC<GameHudProps> = ({
 
             {/* Captain Maya Companion Bond Mini-Card (Solo mode once rescued) */}
             {hud.mode === 'solo' && hud.companion?.rescued && (
-              <div className="pointer-events-auto flex items-center justify-between gap-1.5 bg-[#1b1216]/94 border border-[#fb7185]/40 rounded-xl px-2.5 py-1.5 w-[156px] sm:w-60 shadow-lg">
+              <div className="pointer-events-auto flex items-center justify-between gap-2 bg-[#1b1216]/94 border border-[#fb7185]/45 rounded-xl px-2 py-1.5 sm:px-2.5 w-[168px] sm:w-60 shadow-lg">
+                <div className="w-8 h-8 sm:w-10 sm:h-10 rounded-full overflow-hidden border border-[#fb7185]/70 bg-[#2d1822] shrink-0 flex items-center justify-center">
+                  {!mayaImgError ? (
+                    <img
+                      src={CHARACTER_PORTRAITS.maya}
+                      alt="Captain Maya portrait"
+                      referrerPolicy="no-referrer"
+                      onError={() => setMayaImgError(true)}
+                      className="w-full h-full object-cover object-top"
+                    />
+                  ) : (
+                    <Heart className="w-4 h-4 text-[#fb7185] fill-current" />
+                  )}
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1 text-[10px] sm:text-[11px] font-display font-bold text-[#ffe4e6]">
                     <Heart className="w-3 h-3 text-[#fb7185] fill-current shrink-0" />

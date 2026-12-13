@@ -98,11 +98,17 @@ export default function App() {
 
   useEffect(() => {
     void completeRedirectSignIn();
+    // Ensure slow or blocked mobile networks never leave authReady stuck false
+    const fallbackTimer = window.setTimeout(() => setAuthReady(true), 2500);
     const unsub = subscribeAuth((user) => {
+      window.clearTimeout(fallbackTimer);
       setCloudUser(user);
       setAuthReady(true);
     });
-    return unsub;
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      unsub();
+    };
   }, []);
 
   const [initialRoomCode] = useState<string>(() => {
@@ -354,17 +360,21 @@ export default function App() {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {
         setAuthError(
-          `Domain "${authDomainInfo.hostname}" is not authorized in Firebase yet. Add it under Authentication > Settings > Authorized domains.`
+          `Domain "${authDomainInfo.hostname}" is not authorized in Firebase yet. Add it under Authentication > Settings > Authorized domains, or tap Direct Server PvP below.`
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError(
+          'Mobile data could not reach Google Sign-In. Tap Direct Server PvP below (no Google sign-in needed) or switch Android Private DNS to dns.google.'
         );
       } else if (code === 'auth/popup-closed-by-user') {
         setAuthError(
-          'Sign-in popup closed. If it showed "The requested action is invalid", add this domain to Firebase Authorized Domains or try Redirect Sign-In.'
+          'Sign-in popup closed. Try Redirect Sign-In or Direct Server PvP below.'
         );
       } else if (code === 'auth/popup-blocked') {
-        setAuthError('Popup blocked by browser. Allow popups or tap Redirect Sign-In below.');
+        setAuthError('Popup blocked by browser. Tap Redirect Sign-In or Direct Server PvP below.');
       } else {
         setAuthError(
-          `Google Sign-In failed (${code || 'invalid action'}). Add "${authDomainInfo.hostname}" to Firebase Authorized Domains or try Redirect Sign-In.`
+          `Google Sign-In failed (${code || 'network/invalid action'}). Try Redirect Sign-In or Direct Server PvP below.`
         );
       }
       return null;
@@ -380,7 +390,7 @@ export default function App() {
       await signInWithGoogleRedirect();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      setAuthError(`Redirect sign-in failed (${code || 'error'}).`);
+      setAuthError(`Redirect sign-in failed (${code || 'network error'}). Try Direct Server PvP below.`);
       setSigningIn(false);
     }
   }, []);
@@ -410,9 +420,23 @@ export default function App() {
       }
       setDrawer('none');
       setStoryCard(null);
-      engineRef.current?.startMultiplayer(name, color, roomCode, avatarStyle);
+      engineRef.current?.startMultiplayer(name, color, roomCode, avatarStyle, false);
     },
     [cloudUser, handleCloudSignIn]
+  );
+
+  const handleStartDirectMultiplayer = useCallback(
+    (name: string, color: string, roomCode?: string, avatarStyle?: AvatarStyle) => {
+      soundEngine.unlock();
+      setAuthError(null);
+      if (detectTouchDevice()) {
+        void enterFullscreenSafe();
+      }
+      setDrawer('none');
+      setStoryCard(null);
+      engineRef.current?.startMultiplayer(name, color, roomCode, avatarStyle, true);
+    },
+    []
   );
 
   const handleResume = useCallback(() => {
@@ -603,6 +627,7 @@ export default function App() {
             onCloudSignOut={() => void handleCloudSignOut()}
             onStartSolo={handleStartSolo}
             onStartMultiplayer={(n, c, r, s) => void handleStartMultiplayer(n, c, r, s)}
+            onStartDirectMultiplayer={handleStartDirectMultiplayer}
           />
         )}
 
@@ -664,6 +689,7 @@ export default function App() {
       {storyCard && (
         <StoryDialogueModal
           card={storyCard}
+          avatarStyle={hud?.avatarStyle}
           onDismiss={handleDismissStory}
           onSailToIsland={(idx) => void handleSailToIsland(idx)}
         />

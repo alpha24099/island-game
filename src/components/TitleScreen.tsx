@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { AVATAR_STYLES, AvatarStyle, SURVIVOR_COLORS } from '../shared/types.ts';
+import { CHARACTER_PORTRAITS } from '../game/portraits.ts';
 
 interface TitleScreenProps {
   hasSavedSolo: boolean;
@@ -34,6 +35,7 @@ interface TitleScreenProps {
   onCloudSignOut: () => void;
   onStartSolo: (name: string, color: string, continueSaved: boolean, avatarStyle: AvatarStyle) => void;
   onStartMultiplayer: (name: string, color: string, roomCode?: string, avatarStyle?: AvatarStyle) => void;
+  onStartDirectMultiplayer: (name: string, color: string, roomCode?: string, avatarStyle?: AvatarStyle) => void;
 }
 
 const KEY_ART_URL = '/src/assets/images/island_title_keyart_1797071733549.jpg';
@@ -59,6 +61,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onCloudSignOut,
   onStartSolo,
   onStartMultiplayer,
+  onStartDirectMultiplayer,
 }) => {
   const [modeTab, setModeTab] = useState<'solo' | 'coop'>(
     initialRoomCode ? 'coop' : 'solo'
@@ -82,6 +85,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   });
   const [roomInput, setRoomInput] = useState<string>(initialRoomCode);
   const [imgFailed, setImgFailed] = useState(false);
+  const [failedPortraits, setFailedPortraits] = useState<Record<string, boolean>>({});
 
   const persistName = (val: string) => {
     setPlayerName(val);
@@ -136,6 +140,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <img
             src={KEY_ART_URL}
             alt="Tidebreak Survival Island golden hour beach, cabin, shipwreck, and ancient cliffside temple"
+            decoding="async"
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover object-center"
@@ -341,38 +346,73 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </div>
             </div>
 
-            {/* Hero Style Selector (Heroine, Island Queen, Explorer) */}
+            {/* Hero Style Selector with Realistic Character Portraits */}
             <div className="mb-3.5 sm:mb-4">
               <span className="block text-xs font-medium text-[#b5c0c7] mb-1.5">
-                Hero Style
+                Choose Your Character
               </span>
-              <div className="grid grid-cols-3 gap-1.5">
+              <div className="grid grid-cols-3 gap-2">
                 {AVATAR_STYLES.map((style) => {
                   const active = avatarStyle === style.id;
+                  const portraitUrl = CHARACTER_PORTRAITS[style.id];
+                  const portraitError = Boolean(failedPortraits[style.id]);
                   return (
                     <button
                       key={style.id}
                       type="button"
                       onClick={() => persistAvatarStyle(style.id)}
-                      className={`flex flex-col items-start px-2.5 py-2 rounded-lg border text-left transition-all cursor-pointer ${
+                      className={`group relative overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
                         active
-                          ? 'bg-[#2a1f24] border-[#fb7185] text-[#fff6e5]'
-                          : 'bg-[#0b1115] border-[#f5e6cc]/12 text-[#a8b3bc] hover:border-[#f5e6cc]/35 hover:text-[#f5efe6]'
+                          ? 'border-[#fb7185] ring-2 ring-[#fb7185]/45 shadow-lg scale-[1.01]'
+                          : 'border-[#f5e6cc]/16 hover:border-[#f5b841]/60'
                       }`}
                     >
-                      <div className="flex items-center gap-1 text-[11px] sm:text-xs font-display font-bold whitespace-nowrap">
-                        {style.id === 'queen' ? (
-                          <Crown className="w-3 h-3 text-[#f5b841] shrink-0" />
-                        ) : style.id === 'heroine' ? (
-                          <Sparkles className="w-3 h-3 text-[#fb7185] shrink-0" />
+                      <div className="relative h-24 sm:h-28 w-full bg-[#1a1518] overflow-hidden">
+                        {!portraitError ? (
+                          <img
+                            src={portraitUrl}
+                            alt={`${style.label} — ${style.tagline}`}
+                            decoding="async"
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedPortraits((prev) => ({ ...prev, [style.id]: true }))
+                            }
+                            className="w-full h-full object-cover object-top transition-transform duration-300 group-hover:scale-105"
+                          />
                         ) : (
-                          <Compass className="w-3 h-3 text-[#38bdf8] shrink-0" />
+                          <div className="w-full h-full flex items-center justify-center bg-[#241b20]">
+                            {style.id === 'queen' ? (
+                              <Crown className="w-7 h-7 text-[#f5b841]" />
+                            ) : style.id === 'heroine' ? (
+                              <Sparkles className="w-7 h-7 text-[#fb7185]" />
+                            ) : (
+                              <Compass className="w-7 h-7 text-[#38bdf8]" />
+                            )}
+                          </div>
                         )}
-                        <span>{style.label}</span>
+                        <div
+                          className="absolute inset-0 pointer-events-none"
+                          style={{
+                            background:
+                              'linear-gradient(to top, rgba(14, 11, 13, 0.94) 0%, rgba(14, 11, 13, 0.35) 45%, rgba(14, 11, 13, 0.04) 100%)',
+                          }}
+                        />
+                        <div className="absolute inset-x-0 bottom-0 p-2">
+                          <div className="flex items-center gap-1 text-[11px] sm:text-xs font-display font-bold text-[#fff6e5] leading-tight">
+                            {style.id === 'queen' ? (
+                              <Crown className="w-3 h-3 text-[#f5b841] shrink-0" />
+                            ) : style.id === 'heroine' ? (
+                              <Sparkles className="w-3 h-3 text-[#fb7185] shrink-0" />
+                            ) : (
+                              <Compass className="w-3 h-3 text-[#38bdf8] shrink-0" />
+                            )}
+                            <span className="truncate">{style.label}</span>
+                          </div>
+                          <div className="text-[9.5px] text-[#e7d6c6] leading-tight mt-0.5 truncate">
+                            {style.tagline}
+                          </div>
+                        </div>
                       </div>
-                      <span className="text-[10px] text-[#98a6b0] leading-tight mt-0.5 line-clamp-1">
-                        {style.tagline}
-                      </span>
                     </button>
                   );
                 })}
@@ -499,29 +539,46 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     <p className="text-[11px] font-medium text-[#fda4af] leading-snug">
                       {connectionError}
                     </p>
-                    {!isSignedIn && (
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                        <button
-                          type="button"
-                          disabled={signingIn}
-                          onClick={onCloudSignInRedirect}
-                          className="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                        >
-                          Try Redirect Sign-In
-                        </button>
-                        {currentHostname && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={isConnecting || signingIn}
+                        onClick={() =>
+                          onStartDirectMultiplayer(
+                            playerName,
+                            selectedColor,
+                            roomInput.trim() || 'QUICK',
+                            avatarStyle
+                          )
+                        }
+                        className="px-2.5 py-1 rounded bg-[#f5b841] hover:bg-[#fbca5c] text-[#17120b] text-[11px] font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        Direct Server PvP (Mobile Data)
+                      </button>
+                      {!isSignedIn && (
+                        <>
                           <button
                             type="button"
-                            onClick={() => {
-                              navigator.clipboard?.writeText(currentHostname).catch(() => {});
-                            }}
-                            className="px-2.5 py-1 rounded bg-[#1d2830] hover:bg-[#2a3944] text-[#e2e8f0] text-[11px] font-mono-num cursor-pointer whitespace-nowrap"
+                            disabled={signingIn}
+                            onClick={onCloudSignInRedirect}
+                            className="px-2.5 py-1 rounded bg-[#38bdf8] hover:bg-[#7dd3fc] text-[#081a24] text-[11px] font-bold cursor-pointer whitespace-nowrap"
                           >
-                            Copy: {currentHostname}
+                            Try Redirect Sign-In
                           </button>
-                        )}
-                      </div>
-                    )}
+                          {currentHostname && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(currentHostname).catch(() => {});
+                              }}
+                              className="px-2.5 py-1 rounded bg-[#1d2830] hover:bg-[#2a3944] text-[#e2e8f0] text-[11px] font-mono-num cursor-pointer whitespace-nowrap"
+                            >
+                              Copy: {currentHostname}
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                 )}
 

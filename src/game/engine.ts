@@ -48,6 +48,7 @@ import {
   Projectile,
   renderGameWorld,
 } from './renderer.ts';
+import { buildTerrainCanvas } from './terrainCache.ts';
 
 export type PlayMode = 'solo' | 'multiplayer';
 export type ConnectionStatus = 'offline' | 'connecting' | 'connected' | 'error';
@@ -223,8 +224,11 @@ export class SurvivalGameEngine {
   private roomCode: string | null = null;
   private ws: WebSocket | null = null;
   private sseSource: EventSource | null = null;
+  private pollTimer: number | null = null;
+  private pollInFlight = false;
+  private pollConsecutiveErrors = 0;
   private firebaseClient: FirebaseArenaClient | null = null;
-  private transportMode: 'none' | 'ws' | 'sse' | 'firebase' = 'none';
+  private transportMode: 'none' | 'ws' | 'sse' | 'poll' | 'firebase' = 'none';
   private wsFallbackTimer: number | null = null;
   private connectionStatus: ConnectionStatus = 'offline';
   private connectionError: string | null = null;
@@ -298,9 +302,13 @@ export class SurvivalGameEngine {
   private dayNumber = 1;
   private timeOfDay = 0.34;
   private weather: WeatherType = 'clear';
-  private weatherTimer = 90;
+  private weatherTimer = 55;
   private lightningAlpha = 0;
-  private dakatRaidTimer = 78;
+  private dakatRaidTimer = 42;
+  private enemyShotCooldowns: Map<string, number> = new Map();
+  private lastEatAt = 0;
+  private lastGiftAt = 0;
+  private lastHazardWarnAt = 0;
 
   // Realistic Rest / Bonfire Sitting activity state
   private activity: PlayerActivity = 'active';
@@ -547,7 +555,6 @@ export class SurvivalGameEngine {
       }
     }
 
-    const { buildTerrainCanvas } = await import('./terrainCache.ts');
     this.terrainCanvas = buildTerrainCanvas(seed, this.currentIslandIndex);
 
     if (saved) {
@@ -699,7 +706,6 @@ export class SurvivalGameEngine {
       this.companion = this.createCompanionState(sp.x + 44, sp.y + 10, true, 1, 0);
     }
 
-    const { buildTerrainCanvas } = await import('./terrainCache.ts');
     this.terrainCanvas = buildTerrainCanvas(newSeed, clamped);
 
     soundEngine.playDiscovery();
@@ -737,7 +743,8 @@ export class SurvivalGameEngine {
     playerName: string,
     playerColor: string,
     requestedRoomCode?: string,
-    avatarStyle?: AvatarStyle
+    avatarStyle?: AvatarStyle,
+    forceDirectServer = false
   ): void {
     this.disconnectSocket();
     this.mode = 'multiplayer';
@@ -761,8 +768,8 @@ export class SurvivalGameEngine {
 
     const normalizedRoom = requestedRoomCode?.trim().toUpperCase() || undefined;
 
-    // Primary Cloud Transport: Firebase Firestore (works globally on Android, Desktop, Shared App & WiFi/4G)
-    if (auth.currentUser && auth.currentUser.emailVerified) {
+    // Primary Cloud Transport: Firebase Firestore (with mobile-safe long-polling)
+    if (!forceDirectServer && auth.currentUser && auth.currentUser.emailVerified) {
       this.transportMode = 'firebase';
       const fbClient = new FirebaseArenaClient(
         (msg) => {
@@ -801,7 +808,7 @@ export class SurvivalGameEngine {
         }
         this.ws = null;
       }
-      void this.connectViaHttpSse(normalizedRoom);
+      void this.connectViaHttpSseOrPoll(normalizedRoom);
     };
 
     try {
@@ -811,12 +818,12 @@ export class SurvivalGameEngine {
       this.ws = ws;
       this.transportMode = 'ws';
 
-      // If WebSocket handshake doesn't open within 3.2s (e.g. mobile proxy), switch to HTTP+SSE seamlessly
+      // If WebSocket handshake doesn't open within 2.8s (common on mobile carriers), switch to HTTP fallback
       this.wsFallbackTimer = window.setTimeout(() => {
         if (!settled && this.connectionStatus === 'connecting') {
           triggerHttpFallback();
         }
-      }, 3200);
+      }, 2800);
 
       ws.onopen = () => {
         if (settled) {
@@ -861,7 +868,7 @@ export class SurvivalGameEngine {
         }
         if (this.mode === 'multiplayer' && this.connectionStatus === 'connected' && this.transportMode === 'ws') {
           this.connectionStatus = 'error';
-          this.connectionError = 'Disconnected from island arena. Tap Retry to reconnect.';
+          this.connectionError = 'Disconnected from island arena on mobile network. Tap Quick Match to reconnect.';
           this.pushHudSnapshot(true);
         }
       };
@@ -872,18 +879,96 @@ export class SurvivalGameEngine {
     this.pushHudSnapshot(true);
   }
 
-  private async connectViaHttpSse(requestedRoomCode?: string): Promise<void> {
+  private startHttpPollingLoop(roomCode: string, playerId: string): void {
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.transportMode = 'poll';
+    this.pollInFlight = false;
+    this.pollConsecutiveErrors = 0;
+
+    const doPoll = async () => {
+      if (
+        this.mode !== 'multiplayer' ||
+        this.transportMode !== 'poll' ||
+        this.pollInFlight
+      ) {
+        return;
+      }
+      this.pollInFlight = true;
+      try {
+        const controller = new AbortController();
+        const tid = window.setTimeout(() => controller.abort(), 8000);
+        const resp = await fetch(
+          `/api/mp/poll?room=${encodeURIComponent(roomCode)}&playerId=${encodeURIComponent(playerId)}`,
+          {
+            method: 'GET',
+            credentials: 'include',
+            cache: 'no-store',
+            signal: controller.signal,
+          }
+        );
+        window.clearTimeout(tid);
+
+        if (resp.status === 404) {
+          this.disconnectSocket();
+          this.connectionStatus = 'error';
+          this.connectionError = 'Arena session expired. Tap Quick Match to rejoin.';
+          this.pushHudSnapshot(true);
+          return;
+        }
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const data = (await resp.json()) as { ok: boolean; messages?: ServerMessage[] };
+        this.pollConsecutiveErrors = 0;
+        if (Array.isArray(data.messages)) {
+          for (const msg of data.messages) {
+            await this.handleServerMessage(msg);
+          }
+        }
+      } catch {
+        this.pollConsecutiveErrors += 1;
+        if (this.pollConsecutiveErrors >= 12) {
+          this.disconnectSocket();
+          this.connectionStatus = 'error';
+          this.connectionError = 'Lost mobile data connection to arena server. Check signal and tap Quick Match to retry.';
+          this.pushHudSnapshot(true);
+        }
+      } finally {
+        this.pollInFlight = false;
+      }
+    };
+
+    void doPoll();
+    this.pollTimer = window.setInterval(() => {
+      void doPoll();
+    }, 320);
+  }
+
+  private async connectViaHttpSseOrPoll(requestedRoomCode?: string): Promise<void> {
+    const isMobileUa =
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+
     try {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 12000);
       const resp = await fetch('/api/mp/join', {
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           roomCode: requestedRoomCode,
           playerName: this.playerName,
           color: this.playerColor,
+          mode: isMobileUa ? 'poll' : 'sse',
         }),
       });
+      window.clearTimeout(timeoutId);
+
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -891,14 +976,46 @@ export class SurvivalGameEngine {
       if (welcome.type !== 'welcome') {
         throw new Error('Unexpected join payload');
       }
+
+      if (isMobileUa) {
+        // Pure HTTP JSON polling works reliably through every Android mobile carrier proxy & CGNAT
+        this.transportMode = 'poll';
+        await this.handleServerMessage(welcome);
+        this.startHttpPollingLoop(welcome.roomCode, welcome.playerId);
+        return;
+      }
+
       this.transportMode = 'sse';
       await this.handleServerMessage(welcome);
 
       const streamUrl = `/api/mp/stream?room=${encodeURIComponent(welcome.roomCode)}&playerId=${encodeURIComponent(welcome.playerId)}`;
       const es = new EventSource(streamUrl, { withCredentials: true });
       this.sseSource = es;
+      let sseOpened = false;
+
+      const switchToPolling = () => {
+        if (this.mode !== 'multiplayer' || this.transportMode !== 'sse') return;
+        try {
+          es.close();
+        } catch {
+          // ignore
+        }
+        this.sseSource = null;
+        this.startHttpPollingLoop(welcome.roomCode, welcome.playerId);
+      };
+
+      const openGuard = window.setTimeout(() => {
+        if (!sseOpened) switchToPolling();
+      }, 3000);
+
+      es.onopen = () => {
+        sseOpened = true;
+        window.clearTimeout(openGuard);
+      };
 
       es.onmessage = (ev) => {
+        sseOpened = true;
+        window.clearTimeout(openGuard);
         try {
           const msg = JSON.parse(ev.data) as ServerMessage;
           void this.handleServerMessage(msg);
@@ -908,16 +1025,14 @@ export class SurvivalGameEngine {
       };
 
       es.onerror = () => {
-        if (this.mode === 'multiplayer' && this.transportMode === 'sse' && es.readyState === EventSource.CLOSED) {
-          this.connectionStatus = 'error';
-          this.connectionError = 'Lost connection to arena server.';
-          this.pushHudSnapshot(true);
-        }
+        window.clearTimeout(openGuard);
+        switchToPolling();
       };
     } catch {
       this.transportMode = 'none';
       this.connectionStatus = 'error';
-      this.connectionError = 'Please sign in with Google above to connect to Cloud PvP Multiplayer!';
+      this.connectionError =
+        'Could not reach multiplayer server on this mobile network. Sign in with Google for Cloud PvP, or play Solo Island offline anytime!';
       this.pushHudSnapshot(true);
     }
   }
@@ -980,7 +1095,6 @@ export class SurvivalGameEngine {
         this.isSpectating = me ? !me.alive : false;
         this.isDead = this.isSpectating;
 
-        const { buildTerrainCanvas } = await import('./terrainCache.ts');
         this.terrainCanvas = buildTerrainCanvas(msg.seed);
 
         this.recomputeMaxStats();
@@ -1297,7 +1411,11 @@ export class SurvivalGameEngine {
     }
     if (this.transportMode === 'ws' && this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify(msg));
-    } else if (this.transportMode === 'sse' && this.roomCode && this.localPlayerId) {
+    } else if (
+      (this.transportMode === 'sse' || this.transportMode === 'poll') &&
+      this.roomCode &&
+      this.localPlayerId
+    ) {
       void fetch('/api/mp/action', {
         method: 'POST',
         credentials: 'include',
@@ -1316,6 +1434,12 @@ export class SurvivalGameEngine {
       window.clearTimeout(this.wsFallbackTimer);
       this.wsFallbackTimer = null;
     }
+    if (this.pollTimer !== null) {
+      window.clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    this.pollInFlight = false;
+    this.pollConsecutiveErrors = 0;
     if (this.firebaseClient) {
       try {
         this.firebaseClient.disconnect();
@@ -1336,6 +1460,8 @@ export class SurvivalGameEngine {
       }
       this.ws = null;
     }
+    const hadHttpTransport =
+      this.sseSource !== null || this.transportMode === 'sse' || this.transportMode === 'poll';
     if (this.sseSource) {
       try {
         this.sseSource.close();
@@ -1343,14 +1469,14 @@ export class SurvivalGameEngine {
         // ignore
       }
       this.sseSource = null;
-      if (this.roomCode && this.localPlayerId) {
-        void fetch('/api/mp/leave', {
-          method: 'POST',
-          credentials: 'include',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ roomCode: this.roomCode, playerId: this.localPlayerId }),
-        }).catch(() => {});
-      }
+    }
+    if (hadHttpTransport && this.roomCode && this.localPlayerId) {
+      void fetch('/api/mp/leave', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomCode: this.roomCode, playerId: this.localPlayerId }),
+      }).catch(() => {});
     }
     this.transportMode = 'none';
   }
@@ -1383,7 +1509,8 @@ export class SurvivalGameEngine {
     this.activityTargetId = null;
     this.sleepingToDawn = false;
     this.cameraZoom = 1;
-    this.dakatRaidTimer = 78;
+    this.dakatRaidTimer = 42;
+    this.enemyShotCooldowns.clear();
   }
 
   public stop(): void {
@@ -1442,6 +1569,11 @@ export class SurvivalGameEngine {
 
   public eatFood(): void {
     if (this.isDead || this.paused) return;
+    const now = Date.now();
+    if (now - this.lastEatAt < 1800) {
+      this.addFloatingText(this.px, this.py - 28, 'Chewing...', '#cbd5e1');
+      return;
+    }
     if (this.inventory.food <= 0) {
       this.pushToast('No Food Left', 'Pick berries or chop coconut palms for food!', '#fb7185');
       return;
@@ -1450,12 +1582,13 @@ export class SurvivalGameEngine {
       this.addFloatingText(this.px, this.py - 28, 'Already Full', '#cbd5e1');
       return;
     }
+    this.lastEatAt = now;
     this.inventory.food -= 1;
-    this.hp = Math.min(this.maxHp, this.hp + 22);
-    this.hunger = Math.min(this.maxHunger, this.hunger + 30);
+    this.hp = Math.min(this.maxHp, this.hp + 15);
+    this.hunger = Math.min(this.maxHunger, this.hunger + 24);
     soundEngine.playEat();
     this.spawnBurst(this.px, this.py - 10, '#34d399', 10);
-    this.addFloatingText(this.px, this.py - 30, '+22 HP · +30 Food', '#4ade80');
+    this.addFloatingText(this.px, this.py - 30, '+15 HP · +24 Food', '#4ade80');
     this.pushHudSnapshot(true);
   }
 
@@ -2180,10 +2313,10 @@ export class SurvivalGameEngine {
     this.swingCooldown = this.gear.toolTier === 3 ? 0.26 : this.gear.toolTier === 2 ? 0.3 : 0.34;
     this.sendWs({ type: 'swing', facing: this.facing });
 
-    const reach = this.gear.toolTier === 3 ? 78 : this.gear.toolTier === 2 ? 68 : 62;
+    const reach = this.gear.toolTier === 3 ? 76 : this.gear.toolTier === 2 ? 66 : 60;
     const hitCenterX = this.px + Math.cos(this.facing) * 34;
     const hitCenterY = this.py + Math.sin(this.facing) * 34;
-    const meleeDamage = this.gear.toolTier === 3 ? 44 : this.gear.toolTier === 2 ? 28 : 16;
+    const meleeDamage = this.gear.toolTier === 3 ? 36 : this.gear.toolTier === 2 ? 24 : 14;
     const pvpDamage = this.gear.toolTier === 3 ? 34 : this.gear.toolTier === 2 ? 24 : 16;
     const harvestPower = this.gear.toolTier === 3 ? 45 : this.gear.toolTier === 2 ? 28 : 16;
 
@@ -2242,8 +2375,14 @@ export class SurvivalGameEngine {
       if (dist <= reach * 0.68 + enemy.radius) {
         hitSomething = true;
         const ang = Math.atan2(enemy.y - this.py, enemy.x - this.px);
-        const knockX = Math.cos(ang) * 240;
-        const knockY = Math.sin(ang) * 240;
+        const kbResist =
+          enemy.kind === 'dakat_queen' || enemy.kind === 'guardian'
+            ? 0.32
+            : enemy.kind === 'dakat' || enemy.kind === 'boar'
+              ? 0.58
+              : 0.85;
+        const knockX = Math.cos(ang) * 195 * kbResist;
+        const knockY = Math.sin(ang) * 195 * kbResist;
         soundEngine.playHitEnemy();
         this.spawnBurst(enemy.x, enemy.y, '#fda4af', 9);
         this.addFloatingText(enemy.x, enemy.y - 24, `-${meleeDamage}`, '#fff1f2', 1.05);
@@ -2554,12 +2693,12 @@ export class SurvivalGameEngine {
           this.fireCrackleTimer = 0.65 + Math.random() * 1.1;
           soundEngine.playFireCrackle();
         }
-        // Extra cozy warm recovery behind the bonfire
-        this.hp = Math.min(this.maxHp, this.hp + 8 * dt);
-        this.stamina = Math.min(this.maxStamina, this.stamina + 30 * dt);
+        // Cozy recovery behind the bonfire (now meaningfully needed!)
+        this.hp = Math.min(this.maxHp, this.hp + 5.2 * dt);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 26 * dt);
       } else if (this.activity === 'resting_house') {
-        this.hp = Math.min(this.maxHp, this.hp + 16 * dt);
-        this.stamina = Math.min(this.maxStamina, this.stamina + 35 * dt);
+        this.hp = Math.min(this.maxHp, this.hp + 10.5 * dt);
+        this.stamina = Math.min(this.maxStamina, this.stamina + 32 * dt);
         const house = this.structures.get(this.activityTargetId);
         if (house && Math.random() < 0.14) {
           this.particles.push({
@@ -2606,29 +2745,70 @@ export class SurvivalGameEngine {
       }
     }
 
-    // 3. Survival vitals (hunger drain, campfire/house healing, storm exposure)
+    // 3. Survival vitals (meaningful hunger, freezing nights, tropical storms, volcanic heat)
     const { sheltered, nearFire } = this.getShelterStatus();
+    const isNightNow = getNightFactor(this.timeOfDay) > 0.62;
+    const curBiome = getBiomeAt(this.px, this.py, this.seed);
     const hungerDrain =
       this.activity === 'resting_house'
-        ? 0.12
+        ? 0.25
         : this.activity === 'sitting_fire'
-          ? 0.25
+          ? 0.42
           : sheltered
-            ? 0.55
-            : 0.82;
+            ? 0.9
+            : 1.45;
     this.hunger = Math.max(0, this.hunger - hungerDrain * dt);
 
-    if (nearFire || sheltered) {
-      this.hp = Math.min(this.maxHp, this.hp + (sheltered ? 5.5 : 3.2) * dt);
+    // Passive standing near shelter only gives gentle warmth; Sit at Bonfire or Rest in Cabin for real healing!
+    if ((nearFire || sheltered) && this.activity === 'active') {
+      this.hp = Math.min(this.maxHp, this.hp + (sheltered ? 1.1 : 0.7) * dt);
     }
     if (this.hunger <= 0 && this.activity !== 'resting_house') {
-      this.hp = Math.max(0, this.hp - 2.6 * dt);
+      this.hp = Math.max(0, this.hp - 6.5 * dt);
+      if (now - this.lastHazardWarnAt > 7500) {
+        this.lastHazardWarnAt = now;
+        this.addFloatingText(this.px, this.py - 30, 'STARVING!', '#fb7185', 1.15);
+      }
     }
+    // Freezing Night / Frostbloom Isle chill drains HP unless near Campfire, sheltered, or carrying Lantern!
+    const frostChill =
+      this.mode === 'solo' &&
+      this.activity === 'active' &&
+      !sheltered &&
+      !nearFire &&
+      !this.gear.hasLantern &&
+      (isNightNow || (this.currentIslandIndex === 2 && getNightFactor(this.timeOfDay) > 0.25));
+    if (frostChill) {
+      const chillRate = this.currentIslandIndex === 2 ? 3.8 : 2.3;
+      this.hp = Math.max(0, this.hp - chillRate * dt);
+      if (now - this.lastHazardWarnAt > 8500) {
+        this.lastHazardWarnAt = now;
+        this.addFloatingText(this.px, this.py - 32, 'FREEZING! Find Fire', '#7dd3fc', 1.1);
+      }
+    }
+    // Obsidian Caldera volcanic scorch hazard
+    if (this.mode === 'solo' && curBiome === 'volcano' && this.activity === 'active' && !sheltered) {
+      this.hp = Math.max(0, this.hp - 3.6 * dt);
+      if (now - this.lastHazardWarnAt > 6500) {
+        this.lastHazardWarnAt = now;
+        this.addFloatingText(this.px, this.py - 32, 'VOLCANIC HEAT!', '#fb923c', 1.1);
+      }
+    }
+    // Fierce Tropical Storm & Lightning Strikes
     if (this.weather === 'storm' && !sheltered && !nearFire && this.activity === 'active') {
-      this.hp = Math.max(0, this.hp - 1.5 * dt);
-      if (Math.random() < 0.004) {
-        this.lightningAlpha = 0.42;
-        this.shakeMag = Math.max(this.shakeMag, 4);
+      this.hp = Math.max(0, this.hp - 4.8 * dt);
+      if (Math.random() < 0.0085) {
+        this.lightningAlpha = 0.65;
+        this.shakeMag = Math.max(this.shakeMag, 8.5);
+        if (now >= this.invulnUntil) {
+          this.hp = Math.max(0, this.hp - 16);
+          this.invulnUntil = now + 550;
+          this.hitFlashUntil = now + 200;
+          soundEngine.playHurt();
+          this.spawnBurst(this.px, this.py, '#7dd3fc', 16);
+          this.addFloatingText(this.px, this.py - 34, '-16 LIGHTNING!', '#38bdf8', 1.25);
+          this.pushHudSnapshot(true);
+        }
       }
     }
 
@@ -2680,32 +2860,45 @@ export class SurvivalGameEngine {
 
     // 5. Enemy contact damage against local player (safe when resting inside created House!)
     if (now >= this.invulnUntil && this.activity !== 'resting_house') {
+      const islandDmgScale =
+        this.mode === 'solo'
+          ? this.currentIslandIndex === 0
+            ? 1.0
+            : this.currentIslandIndex === 1
+              ? 1.22
+              : this.currentIslandIndex === 2
+                ? 1.45
+                : 1.7
+          : 1.0;
+      const nightBonus = isNightNow ? 1.2 : 1.0;
+
       for (const enemy of this.enemies.values()) {
         const d = Math.hypot(enemy.x - this.px, enemy.y - this.py);
-        if (d < enemy.radius + 14 && (enemy.state === 'attack' || enemy.state === 'chase')) {
+        if (d < enemy.radius + 18 && (enemy.state === 'attack' || enemy.state === 'chase' || enemy.state === 'windup')) {
           if (this.activity === 'sitting_fire') this.exitActivity();
-          const dmg =
+          const baseDmg =
             enemy.kind === 'dakat_queen'
-              ? 22
+              ? 34
               : enemy.kind === 'guardian'
-                ? 18
+                ? 28
                 : enemy.kind === 'dakat'
-                  ? 15
+                  ? 24
                   : enemy.kind === 'stalker'
-                    ? 14
+                    ? 22
                     : enemy.kind === 'boar'
-                      ? 12
-                      : 8;
+                      ? 18
+                      : 12;
+          const dmg = Math.round(baseDmg * islandDmgScale * nightBonus);
           this.hp = Math.max(0, this.hp - dmg);
-          this.invulnUntil = now + 950;
-          this.hitFlashUntil = now + 180;
-          this.shakeMag = Math.max(this.shakeMag, 8);
+          this.invulnUntil = now + 520;
+          this.hitFlashUntil = now + 200;
+          this.shakeMag = Math.max(this.shakeMag, 9);
           soundEngine.playHurt();
-          this.addFloatingText(this.px, this.py - 28, `-${dmg}`, '#fb7185', 1.15);
-          this.spawnBurst(this.px, this.py, '#fb7185', 10);
+          this.addFloatingText(this.px, this.py - 28, `-${dmg}`, '#fb7185', 1.2);
+          this.spawnBurst(this.px, this.py, '#fb7185', 12);
           const ang = Math.atan2(this.py - enemy.y, this.px - enemy.x);
-          this.pvx += Math.cos(ang) * 280;
-          this.pvy += Math.sin(ang) * 280;
+          this.pvx += Math.cos(ang) * 260;
+          this.pvy += Math.sin(ang) * 260;
           this.pushHudSnapshot(true);
           break;
         }
@@ -2765,7 +2958,26 @@ export class SurvivalGameEngine {
 
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const pr = this.projectiles[i];
-      pr.progress += dt * 4.8;
+      const spd = pr.speed ?? 4.8;
+      pr.progress += dt * spd;
+      if (pr.hostile && this.activity !== 'resting_house' && !this.isDead && !this.isSpectating) {
+        const curX = pr.fromX + (pr.toX - pr.fromX) * Math.min(1, pr.progress);
+        const curY = pr.fromY + (pr.toY - pr.fromY) * Math.min(1, pr.progress);
+        if (Math.hypot(curX - this.px, curY - this.py) < 22 && now >= this.invulnUntil) {
+          if (this.activity === 'sitting_fire') this.exitActivity();
+          const dmg = pr.damage ?? 18;
+          this.hp = Math.max(0, this.hp - dmg);
+          this.invulnUntil = now + 480;
+          this.hitFlashUntil = now + 190;
+          this.shakeMag = Math.max(this.shakeMag, 7.5);
+          soundEngine.playHurt();
+          this.spawnBurst(this.px, this.py, pr.color, 12);
+          this.addFloatingText(this.px, this.py - 30, `-${dmg}${pr.label ? ` ${pr.label}` : ''}`, '#fb7185', 1.15);
+          this.pushHudSnapshot(true);
+          this.projectiles.splice(i, 1);
+          continue;
+        }
+      }
       if (pr.progress >= 1) {
         this.spawnBurst(pr.toX, pr.toY, pr.color, 6);
         this.projectiles.splice(i, 1);
@@ -2857,9 +3069,9 @@ export class SurvivalGameEngine {
           s.lastActionAt = now;
         }
       } else if (s.kind === 'watchtower') {
-        const cooldown = s.level === 1 ? 1400 : s.level === 2 ? 980 : 650;
-        const range = s.level === 1 ? 260 : s.level === 2 ? 320 : 390;
-        const dmg = s.level === 1 ? 18 : s.level === 2 ? 28 : 42;
+        const cooldown = s.level === 1 ? 1750 : s.level === 2 ? 1250 : 900;
+        const range = s.level === 1 ? 250 : s.level === 2 ? 310 : 370;
+        const dmg = s.level === 1 ? 14 : s.level === 2 ? 22 : 34;
         if (now - (s.lastActionAt ?? 0) >= cooldown) {
           let nearest: EnemyEntity | null = null;
           let bestDist = range;
@@ -2894,33 +3106,46 @@ export class SurvivalGameEngine {
       }
     }
 
-    // Night stalker spawn & periodic Island Dakat bandit raids!
+    // Night stalker spawn & fiercer periodic Island Dakat bandit raids!
+    const hpScale =
+      this.currentIslandIndex === 0
+        ? 1.1
+        : this.currentIslandIndex === 1
+          ? 1.4
+          : this.currentIslandIndex === 2
+            ? 1.75
+            : 2.15;
     const stalkers = Array.from(this.enemies.values()).filter((e) => e.kind === 'stalker').length;
-    if (isNight && stalkers < 3 && Math.random() < 0.006 && !this.sleepingToDawn) {
+    if (isNight && stalkers < 5 && Math.random() < 0.018 && !this.sleepingToDawn) {
       const ang = Math.random() * Math.PI * 2;
-      const dist = 360 + Math.random() * 140;
+      const dist = 310 + Math.random() * 140;
       const sx = this.px + Math.cos(ang) * dist;
       const sy = this.py + Math.sin(ang) * dist;
       if (isWalkableLand(sx, sy, this.seed)) {
         const id = `local_enemy_${this.nextLocalId++}`;
-        this.enemies.set(id, createEnemy(id, 'stalker', sx, sy));
+        const st = createEnemy(id, 'stalker', sx, sy, hpScale);
+        st.homeX = this.px;
+        st.homeY = this.py;
+        this.enemies.set(id, st);
       }
     }
 
     this.dakatRaidTimer -= dt;
     const dakats = Array.from(this.enemies.values()).filter((e) => e.kind === 'dakat').length;
     if (this.dakatRaidTimer <= 0 && !this.sleepingToDawn) {
-      this.dakatRaidTimer = 85 + Math.random() * 35;
-      if (dakats < 6) {
+      this.dakatRaidTimer = Math.max(38, 62 - this.currentIslandIndex * 6) + Math.random() * 18;
+      const maxDakats = 8 + this.currentIslandIndex * 2;
+      if (dakats < maxDakats) {
+        const raidCount = this.currentIslandIndex >= 2 ? 3 : 2;
         let spawned = 0;
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < raidCount; i++) {
           const ang = Math.random() * Math.PI * 2;
-          const dist = 390 + Math.random() * 110;
+          const dist = 340 + Math.random() * 110;
           const sx = this.px + Math.cos(ang) * dist;
           const sy = this.py + Math.sin(ang) * dist;
           if (isBuildableLand(sx, sy, this.seed)) {
             const id = `local_dakat_${this.nextLocalId++}`;
-            const dakat = createEnemy(id, 'dakat', sx, sy);
+            const dakat = createEnemy(id, 'dakat', sx, sy, hpScale);
             dakat.homeX = this.px;
             dakat.homeY = this.py;
             this.enemies.set(id, dakat);
@@ -2931,14 +3156,23 @@ export class SurvivalGameEngine {
           soundEngine.playRaidHorn();
           this.pushToast(
             'Island Dakats Raiding!',
-            'Masked island bandits spotted nearby — defend your camp or take shelter!',
+            `${spawned} armed raiders closing in — dodge their daggers or take cover!`,
             '#ef4444'
           );
         }
       }
     }
 
-    // Enemy AI
+    // Enemy AI (faster, sharper lunges + ranged dagger/bolt attacks!)
+    const islandDmgScale =
+      this.currentIslandIndex === 0
+        ? 1.0
+        : this.currentIslandIndex === 1
+          ? 1.22
+          : this.currentIslandIndex === 2
+            ? 1.45
+            : 1.7;
+
     for (const enemy of this.enemies.values()) {
       enemy.stateTimer = Math.max(0, enemy.stateTimer - dt);
       const playerHiddenInHouse = this.activity === 'resting_house';
@@ -2947,57 +3181,115 @@ export class SurvivalGameEngine {
         : Math.hypot(this.px - enemy.x, this.py - enemy.y);
       const aggroRange =
         enemy.kind === 'dakat_queen'
-          ? 410
+          ? 480
           : enemy.kind === 'stalker'
-            ? 370
+            ? 440
             : enemy.kind === 'dakat'
-              ? 340
+              ? 400
               : enemy.kind === 'guardian'
-                ? 270
-                : 225;
+                ? 330
+                : enemy.kind === 'boar'
+                  ? 295
+                  : 265;
       const baseSpd =
         enemy.kind === 'crab'
-          ? 82
+          ? 106
           : enemy.kind === 'boar'
-            ? 106
+            ? 144
             : enemy.kind === 'dakat_queen'
-              ? 124
+              ? 168
               : enemy.kind === 'dakat'
-                ? 116
+                ? 158
                 : enemy.kind === 'stalker'
                   ? this.gear.hasLantern && distToPlayer < 190
-                    ? 84
-                    : 122
-                  : 74;
+                    ? 112
+                    : 168
+                  : 102;
+
+      // Ranged Attacks for Dakats (throwing dagger), Guardians (rune shockbolt), & Queen Zara (3-way crimson barrage!)
+      if (
+        !playerHiddenInHouse &&
+        distToPlayer > 105 &&
+        distToPlayer < (enemy.kind === 'dakat_queen' ? 380 : 300) &&
+        (enemy.kind === 'dakat' || enemy.kind === 'dakat_queen' || enemy.kind === 'guardian')
+      ) {
+        const nextReadyAt = this.enemyShotCooldowns.get(enemy.id) ?? 0;
+        if (now >= nextReadyAt) {
+          const cd =
+            enemy.kind === 'dakat_queen'
+              ? 2200
+              : enemy.kind === 'guardian'
+                ? 2800
+                : 3100;
+          this.enemyShotCooldowns.set(enemy.id, now + cd + Math.random() * 500);
+          const aimAng = Math.atan2(this.py - enemy.y, this.px - enemy.x);
+          enemy.facing = aimAng;
+          soundEngine.playArrow();
+
+          if (enemy.kind === 'dakat_queen') {
+            // 3-way Crimson Fan Volley from Queen Zara!
+            const fanAngles = [-0.24, 0, 0.24];
+            for (const offset of fanAngles) {
+              const a = aimAng + offset;
+              this.projectiles.push({
+                fromX: enemy.x,
+                fromY: enemy.y - 10,
+                toX: enemy.x + Math.cos(a) * 340,
+                toY: enemy.y + Math.sin(a) * 340,
+                progress: 0,
+                color: '#f43f5e',
+                hostile: true,
+                damage: Math.round(24 * islandDmgScale),
+                speed: 2.0,
+                label: 'ZARA',
+              });
+            }
+          } else {
+            const projDist = Math.min(310, distToPlayer + 55);
+            this.projectiles.push({
+              fromX: enemy.x,
+              fromY: enemy.y - 10,
+              toX: enemy.x + Math.cos(aimAng) * projDist,
+              toY: enemy.y + Math.sin(aimAng) * projDist,
+              progress: 0,
+              color: enemy.kind === 'guardian' ? '#c084fc' : '#ef4444',
+              hostile: true,
+              damage: Math.round((enemy.kind === 'guardian' ? 22 : 17) * islandDmgScale),
+              speed: 2.15,
+              label: enemy.kind === 'guardian' ? 'BOLT' : 'DAGGER',
+            });
+          }
+        }
+      }
 
       if (enemy.state === 'windup') {
         enemy.vx *= 0.85;
         enemy.vy *= 0.85;
         if (enemy.stateTimer <= 0) {
           enemy.state = 'attack';
-          enemy.stateTimer = 0.28;
+          enemy.stateTimer = 0.3;
           const ang = Math.atan2(enemy.targetY - enemy.y, enemy.targetX - enemy.x);
           enemy.facing = ang;
-          enemy.vx = Math.cos(ang) * baseSpd * 2.5;
-          enemy.vy = Math.sin(ang) * baseSpd * 2.5;
+          enemy.vx = Math.cos(ang) * baseSpd * 2.75;
+          enemy.vy = Math.sin(ang) * baseSpd * 2.75;
         }
       } else if (enemy.state === 'attack') {
         if (enemy.stateTimer <= 0) {
           enemy.state = 'retreat';
-          enemy.stateTimer = 0.65;
-          enemy.vx *= 0.35;
-          enemy.vy *= 0.35;
+          enemy.stateTimer = 0.34;
+          enemy.vx *= 0.4;
+          enemy.vy *= 0.4;
         }
       } else if (enemy.state === 'retreat') {
-        enemy.vx *= 0.88;
-        enemy.vy *= 0.88;
+        enemy.vx *= 0.86;
+        enemy.vy *= 0.86;
         if (enemy.stateTimer <= 0) enemy.state = 'idle';
       } else if (distToPlayer < aggroRange) {
         const ang = Math.atan2(this.py - enemy.y, this.px - enemy.x);
         enemy.facing = ang;
-        if (distToPlayer < (enemy.kind === 'guardian' || enemy.kind === 'dakat_queen' ? 88 : 72)) {
+        if (distToPlayer < (enemy.kind === 'guardian' || enemy.kind === 'dakat_queen' ? 98 : 82)) {
           enemy.state = 'windup';
-          enemy.stateTimer = enemy.kind === 'guardian' ? 0.62 : enemy.kind === 'dakat_queen' ? 0.42 : 0.46;
+          enemy.stateTimer = enemy.kind === 'guardian' ? 0.38 : enemy.kind === 'dakat_queen' ? 0.25 : 0.3;
           enemy.targetX = this.px;
           enemy.targetY = this.py;
           enemy.vx = 0;
@@ -3032,7 +3324,7 @@ export class SurvivalGameEngine {
           if (Math.hypot(nx - s.x, ny - s.y) < s.radius + enemy.radius) {
             blocked = true;
             if (enemy.state === 'attack' || enemy.state === 'chase') {
-              s.hp -= (enemy.kind === 'guardian' ? 14 : 7) * dt;
+              s.hp -= (enemy.kind === 'guardian' || enemy.kind === 'dakat_queen' ? 22 : 12) * dt;
               if (s.hp <= 0) {
                 this.structures.delete(s.id);
                 this.recomputeMaxStats();
@@ -3433,17 +3725,23 @@ export class SurvivalGameEngine {
     if (this.mode !== 'solo' || !this.companion || !this.companion.rescued || this.isDead || this.paused) {
       return;
     }
+    const now = Date.now();
+    if (now - this.lastGiftAt < 6000) {
+      this.addFloatingText(this.companion.x, this.companion.y - 30, 'Still enjoying snack!', '#fbcfe8');
+      return;
+    }
     if (this.inventory.food < 2) {
       this.pushToast('Need 2 Food', 'Gather berries or coconuts to share a meal with Captain Maya!', '#fb7185');
       return;
     }
+    this.lastGiftAt = now;
     this.inventory.food -= 2;
-    this.hp = Math.min(this.maxHp, this.hp + 30);
-    this.stamina = Math.min(this.maxStamina, this.stamina + 30);
+    this.hp = Math.min(this.maxHp, this.hp + 15);
+    this.stamina = Math.min(this.maxStamina, this.stamina + 25);
     soundEngine.playEat();
     soundEngine.playRestChime();
     this.spawnBurst(this.companion.x, this.companion.y - 10, '#fb7185', 16);
-    this.addFloatingText(this.px, this.py - 30, 'Maya’s Blessing! +30 HP', '#fbcfe8', 1.1);
+    this.addFloatingText(this.px, this.py - 30, 'Maya’s Blessing! +15 HP', '#fbcfe8', 1.1);
 
     const lines = [
       'Best island berries ever! Stay strong!',
@@ -3560,9 +3858,9 @@ export class SurvivalGameEngine {
       comp.walkCycle += dt * 1.15;
     }
 
-    // Archer Combat AI: shoot arrows at nearby hostile enemies!
-    const cooldownMs = Math.max(620, 1400 - comp.bondLevel * 150);
-    const range = comp.bondLevel >= 3 ? 330 : 270;
+    // Archer Combat AI: assists player without solo-clearing every fight
+    const cooldownMs = Math.max(1250, 1950 - comp.bondLevel * 140);
+    const range = comp.bondLevel >= 3 ? 275 : 230;
     if (now - comp.lastShotAt >= cooldownMs) {
       let nearest: EnemyEntity | null = null;
       let bestDist = range;
@@ -3576,7 +3874,7 @@ export class SurvivalGameEngine {
       if (nearest) {
         comp.lastShotAt = now;
         comp.facing = Math.atan2(nearest.y - comp.y, nearest.x - comp.x);
-        const dmg = 16 + comp.bondLevel * 7;
+        const dmg = 10 + comp.bondLevel * 4;
         nearest.hp -= dmg;
         nearest.hitFlashUntil = now + 140;
         this.projectiles.push({
@@ -3604,14 +3902,14 @@ export class SurvivalGameEngine {
       }
     }
 
-    // Periodic Navigator Blossom Heal when player is hurt
-    if (this.hp < this.maxHp * 0.65 && now - comp.lastHealAt > 14000) {
+    // Periodic Navigator Blossom Heal only when player is genuinely low HP
+    if (this.hp < this.maxHp * 0.45 && now - comp.lastHealAt > 26000) {
       comp.lastHealAt = now;
-      const healAmt = 14 + comp.bondLevel * 5;
+      const healAmt = 10 + comp.bondLevel * 3;
       this.hp = Math.min(this.maxHp, this.hp + healAmt);
       this.spawnBurst(this.px, this.py - 8, '#f9a8d4', 12);
       this.addFloatingText(this.px, this.py - 32, `Maya Heal +${healAmt} HP`, '#fbcfe8');
-      this.setMayaSpeech('Stay strong! I’ve got your back!', 3600);
+      this.setMayaSpeech('Hold on! Patching you up!', 3600);
       soundEngine.playRestChime();
     }
 

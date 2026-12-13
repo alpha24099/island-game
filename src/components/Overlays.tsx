@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AvatarStyle,
   canAfford,
   CRAFT_RECIPES,
   CraftItemRecipe,
@@ -27,6 +28,7 @@ import {
   StoryDialogueCard,
 } from '../shared/types.ts';
 import { HudSnapshot, SurvivalGameEngine } from '../game/engine.ts';
+import { CHARACTER_PORTRAITS, getHeroPortraitUrl } from '../game/portraits.ts';
 import { Minimap } from './Minimap.tsx';
 
 function formatCostFull(cost: Partial<Record<ResourceKey, number>>): string {
@@ -772,54 +774,58 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
 
 interface StoryDialogueModalProps {
   card: StoryDialogueCard;
+  avatarStyle?: AvatarStyle;
   onDismiss: () => void;
   onSailToIsland: (index: number) => void;
 }
 
-const StoryPortrait: React.FC<{ portrait: StoryDialogueCard['speakerPortrait'] }> = ({
-  portrait,
-}) => {
-  if (portrait === 'zara') {
-    return (
-      <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#2c1218] border-2 border-[#fb7185]/60 flex items-center justify-center shrink-0 shadow-lg">
-        <svg viewBox="0 0 64 64" className="w-14 h-14">
-          <circle cx="32" cy="36" r="17" fill="#3a121c" />
-          <circle cx="32" cy="35" r="13" fill="#e9b796" />
-          <path d="M18 33 Q32 16 46 33 L46 47 Q42 36 39 32 Q32 25 25 32 Q22 36 18 47 Z" fill="#1f1422" />
-          <polygon points="21,23 25,13 32,19 39,13 43,23" fill="#f5b841" stroke="#78350f" strokeWidth="1.5" />
-          <circle cx="32" cy="19" r="2.2" fill="#e11d48" />
-          <circle cx="27.5" cy="36" r="1.7" fill="#181214" />
-          <circle cx="36.5" cy="36" r="1.7" fill="#181214" />
-          <path d="M28 42 Q32 45 36 42" fill="none" stroke="#9f1239" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      </div>
-    );
-  }
-  if (portrait === 'maya') {
-    return (
-      <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#271720] border-2 border-[#f472b6]/60 flex items-center justify-center shrink-0 shadow-lg">
-        <svg viewBox="0 0 64 64" className="w-14 h-14">
-          <circle cx="32" cy="36" r="17" fill="#2e1828" />
-          <circle cx="32" cy="35" r="13" fill="#f2c4a2" />
-          <path d="M18 32 Q32 17 46 32 L45 45 Q40 34 38 30 Q32 24 26 30 Q24 34 19 45 Z" fill="#2a1920" />
-          <circle cx="42" cy="24" r="5" fill="#fb7185" />
-          <circle cx="42" cy="24" r="1.8" fill="#fef08a" />
-          <circle cx="27.5" cy="36" r="1.7" fill="#1c1518" />
-          <circle cx="36.5" cy="36" r="1.7" fill="#1c1518" />
-          <path d="M27.5 41.5 Q32 45.5 36.5 41.5" fill="none" stroke="#be185d" strokeWidth="2" strokeLinecap="round" />
-        </svg>
-      </div>
-    );
-  }
+const StoryPortrait: React.FC<{
+  portrait: StoryDialogueCard['speakerPortrait'];
+  avatarStyle?: AvatarStyle;
+  speakerName: string;
+}> = ({ portrait, avatarStyle, speakerName }) => {
+  const [failed, setFailed] = useState(false);
+
+  const src =
+    portrait === 'zara'
+      ? CHARACTER_PORTRAITS.zara
+      : portrait === 'maya'
+        ? CHARACTER_PORTRAITS.maya
+        : getHeroPortraitUrl(avatarStyle);
+
+  const borderClass =
+    portrait === 'zara'
+      ? 'border-[#fb7185]/75 bg-[#2c1218]'
+      : portrait === 'maya'
+        ? 'border-[#f472b6]/75 bg-[#271720]'
+        : 'border-[#f5b841]/75 bg-[#261f14]';
+
   return (
-    <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-[#261f14] border-2 border-[#f5b841]/60 flex items-center justify-center shrink-0 shadow-lg">
-      <Crown className="w-9 h-9 text-[#f5b841]" />
+    <div
+      className={`w-20 h-24 sm:w-24 sm:h-28 rounded-2xl overflow-hidden border-2 shrink-0 shadow-xl flex items-center justify-center ${borderClass}`}
+    >
+      {!failed ? (
+        <img
+          src={src}
+          alt={`${speakerName} character portrait`}
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover object-top"
+        />
+      ) : portrait === 'zara' ? (
+        <Swords className="w-9 h-9 text-[#fb7185]" />
+      ) : portrait === 'maya' ? (
+        <Heart className="w-9 h-9 text-[#f472b6] fill-current" />
+      ) : (
+        <Crown className="w-9 h-9 text-[#f5b841]" />
+      )}
     </div>
   );
 };
 
 export const StoryDialogueModal: React.FC<StoryDialogueModalProps> = ({
   card,
+  avatarStyle,
   onDismiss,
   onSailToIsland,
 }) => {
@@ -835,7 +841,11 @@ export const StoryDialogueModal: React.FC<StoryDialogueModalProps> = ({
         }`}
       >
         <div className="flex items-start gap-3.5 sm:gap-4 mb-4">
-          <StoryPortrait portrait={card.speakerPortrait} />
+          <StoryPortrait
+            portrait={card.speakerPortrait}
+            avatarStyle={avatarStyle}
+            speakerName={card.speakerName}
+          />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[11px] font-mono-num font-bold uppercase tracking-wider text-[#f5b841] mb-1">
               {isQueen ? (

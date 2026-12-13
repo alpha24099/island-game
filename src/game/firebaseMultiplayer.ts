@@ -30,7 +30,33 @@ import {
   type TreasureChest,
 } from '../shared/types.ts';
 import { generateIslandWorld, getBattleRoyaleSpawnPoint } from '../shared/worldGen.ts';
-import { auth, db, handleFirestoreError, OperationType } from './firebase.ts';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isPermissionFirestoreError,
+  OperationType,
+} from './firebase.ts';
+
+async function withTimeout<T>(
+  promise: Promise<T>,
+  ms = 14000,
+  label = 'Cloud Arena request timed out'
+): Promise<T> {
+  let timer: number | null = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = window.setTimeout(() => reject(new Error(`TIMEOUT: ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) {
+      window.clearTimeout(timer);
+    }
+  }
+}
 
 interface ArenaDoc {
   code: string;
@@ -228,6 +254,13 @@ export class FirebaseArenaClient {
       return;
     }
 
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.onError(
+        'Mobile data/Wi-Fi appears offline. Reconnect to join Cloud PvP, or play Solo Island offline anytime.'
+      );
+      return;
+    }
+
     this.destroyed = false;
     this.uid = user.uid;
     this.playerName = sanitizeName(playerName);
@@ -252,7 +285,7 @@ export class FirebaseArenaClient {
           where('phase', 'in', ['waiting', 'countdown']),
           limit(8)
         );
-        const snap = await getDocs(q);
+        const snap = await withTimeout(getDocs(q), 14000, 'Searching public arenas');
         const nowMs = Date.now();
         let bestDoc: ArenaDoc | null = null;
         let bestTime = 0;
@@ -270,7 +303,7 @@ export class FirebaseArenaClient {
         }
       } else if (normalized && /^[A-Z0-9]{4,6}$/.test(normalized)) {
         const ref = doc(db, 'arenas', normalized);
-        const snap = await getDoc(ref);
+        const snap = await withTimeout(getDoc(ref), 14000, 'Loading arena code');
         if (snap.exists()) {
           const data = snap.data() as ArenaDoc;
           if (data.phase === 'ended') {
@@ -305,9 +338,12 @@ export class FirebaseArenaClient {
           updatedAt: serverTimestamp(),
         };
         try {
-          await setDoc(arenaRef, newArena);
+          await withTimeout(setDoc(arenaRef, newArena), 14000, 'Creating cloud arena');
         } catch (err) {
-          handleFirestoreError(err, OperationType.CREATE, `arenas/${targetCode}`);
+          if (isPermissionFirestoreError(err)) {
+            handleFirestoreError(err, OperationType.CREATE, `arenas/${targetCode}`);
+          }
+          throw err;
         }
         existingArena = {
           code: targetCode,
@@ -338,7 +374,11 @@ export class FirebaseArenaClient {
 
       const myDocPath = `arenas/${targetCode}/players/${user.uid}`;
       const myPlayerRef = doc(db, 'arenas', targetCode, 'players', user.uid);
-      const existingPlayerSnap = await getDoc(myPlayerRef);
+      const existingPlayerSnap = await withTimeout(
+        getDoc(myPlayerRef),
+        14000,
+        'Checking player slot'
+      );
 
       const initialPlayerData: ArenaPlayerDoc = {
         uid: user.uid,
@@ -362,33 +402,44 @@ export class FirebaseArenaClient {
 
       try {
         if (existingPlayerSnap.exists()) {
-          await updateDoc(myPlayerRef, {
-            name: initialPlayerData.name,
-            color: initialPlayerData.color,
-            x: initialPlayerData.x,
-            y: initialPlayerData.y,
-            facing: initialPlayerData.facing,
-            hp: initialPlayerData.hp,
-            maxHp: initialPlayerData.maxHp,
-            toolTier: initialPlayerData.toolTier,
-            hasLantern: initialPlayerData.hasLantern,
-            alive: initialPlayerData.alive,
-            kills: initialPlayerData.kills,
-            activity: initialPlayerData.activity,
-            swingAt: initialPlayerData.swingAt,
-            pingText: initialPlayerData.pingText,
-            pingAt: initialPlayerData.pingAt,
-            updatedAt: serverTimestamp(),
-          });
+          await withTimeout(
+            updateDoc(myPlayerRef, {
+              name: initialPlayerData.name,
+              color: initialPlayerData.color,
+              x: initialPlayerData.x,
+              y: initialPlayerData.y,
+              facing: initialPlayerData.facing,
+              hp: initialPlayerData.hp,
+              maxHp: initialPlayerData.maxHp,
+              toolTier: initialPlayerData.toolTier,
+              hasLantern: initialPlayerData.hasLantern,
+              alive: initialPlayerData.alive,
+              kills: initialPlayerData.kills,
+              activity: initialPlayerData.activity,
+              swingAt: initialPlayerData.swingAt,
+              pingText: initialPlayerData.pingText,
+              pingAt: initialPlayerData.pingAt,
+              updatedAt: serverTimestamp(),
+            }),
+            14000,
+            'Updating survivor profile'
+          );
         } else {
-          await setDoc(myPlayerRef, {
-            ...initialPlayerData,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await withTimeout(
+            setDoc(myPlayerRef, {
+              ...initialPlayerData,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            14000,
+            'Joining arena'
+          );
         }
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, myDocPath);
+        if (isPermissionFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.WRITE, myDocPath);
+        }
+        throw err;
       }
 
       if (this.destroyed) return;
@@ -397,22 +448,26 @@ export class FirebaseArenaClient {
       this.knownPlayerIds.add(user.uid);
 
       // Load initial players & structures (bounded & rule-aligned)
-      const [playersSnap, structuresSnap] = await Promise.all([
-        getDocs(
-          query(
-            collection(db, 'arenas', targetCode, 'players'),
-            where('arenaId', '==', targetCode),
-            limit(24)
-          )
-        ),
-        getDocs(
-          query(
-            collection(db, 'arenas', targetCode, 'structures'),
-            where('arenaId', '==', targetCode),
-            limit(80)
-          )
-        ),
-      ]);
+      const [playersSnap, structuresSnap] = await withTimeout(
+        Promise.all([
+          getDocs(
+            query(
+              collection(db, 'arenas', targetCode, 'players'),
+              where('arenaId', '==', targetCode),
+              limit(24)
+            )
+          ),
+          getDocs(
+            query(
+              collection(db, 'arenas', targetCode, 'structures'),
+              where('arenaId', '==', targetCode),
+              limit(80)
+            )
+          ),
+        ]),
+        14000,
+        'Loading arena players'
+      );
 
       playersSnap.forEach((d) => {
         const p = d.data() as ArenaPlayerDoc;
@@ -451,12 +506,19 @@ export class FirebaseArenaClient {
         this.runLocalMatchTick();
       }, 1000);
     } catch (err) {
+      if (this.destroyed) return;
       const msg =
         err instanceof Error ? err.message : 'Unable to connect to Cloud Arena.';
-      if (msg.includes('Missing or insufficient permissions')) {
+      if (isPermissionFirestoreError(err)) {
         this.onError('Cloud arena permission denied. Please sign out and sign in with Google again.');
+      } else if (msg.startsWith('TIMEOUT:') || /offline|unavailable|network|deadline/i.test(msg)) {
+        this.onError(
+          'Mobile data connection timed out reaching Cloud PvP. Tap Quick Match to retry, switch to Direct Server PvP, or play Solo Island anytime.'
+        );
       } else {
-        this.onError('Cloud multiplayer connection failed. Check your connection and try again.');
+        this.onError(
+          'Cloud multiplayer connection failed on your current network. Tap Quick Match to retry or try Direct Server PvP.'
+        );
       }
     }
   }
@@ -490,7 +552,10 @@ export class FirebaseArenaClient {
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, arenaPath);
+        if (isPermissionFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.GET, arenaPath);
+        }
+        console.warn('Arena listener temporary mobile network hiccup:', err.message);
       }
     );
     this.unsubs.push(unsubArena);
@@ -556,7 +621,10 @@ export class FirebaseArenaClient {
         this.maybeAdvanceMatchLifecycle();
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, playersPath);
+        if (isPermissionFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.LIST, playersPath);
+        }
+        console.warn('Players listener temporary mobile network hiccup:', err.message);
       }
     );
     this.unsubs.push(unsubPlayers);
@@ -597,7 +665,10 @@ export class FirebaseArenaClient {
         });
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, structuresPath);
+        if (isPermissionFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.LIST, structuresPath);
+        }
+        console.warn('Structures listener temporary mobile network hiccup:', err.message);
       }
     );
     this.unsubs.push(unsubStructures);
@@ -686,7 +757,10 @@ export class FirebaseArenaClient {
         });
       },
       (err) => {
-        handleFirestoreError(err, OperationType.LIST, eventsPath);
+        if (isPermissionFirestoreError(err)) {
+          handleFirestoreError(err, OperationType.LIST, eventsPath);
+        }
+        console.warn('Events listener temporary mobile network hiccup:', err.message);
       }
     );
     this.unsubs.push(unsubEvents);

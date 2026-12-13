@@ -87,9 +87,9 @@ export interface AvatarStyleDef {
 }
 
 export const AVATAR_STYLES: AvatarStyleDef[] = [
-  { id: 'heroine', label: 'Heroine', tagline: 'Blossom hair & sash' },
-  { id: 'queen', label: 'Island Queen', tagline: 'Golden crown & cape' },
-  { id: 'explorer', label: 'Explorer', tagline: 'Classic cap & gear' },
+  { id: 'heroine', label: 'Heroine', tagline: 'Female · Blossom & Sash' },
+  { id: 'queen', label: 'Island Queen', tagline: 'Female · Tiara & Royal Cape' },
+  { id: 'explorer', label: 'Explorer', tagline: 'Male · Tactical Commando' },
 ];
 
 export type IslandThemeId = 'tropical' | 'blossom' | 'frostbloom' | 'crimson';
